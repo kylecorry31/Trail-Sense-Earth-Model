@@ -1,0 +1,255 @@
+"""
+The local climate inputs of the weather model.
+
+The monthly normals come from the full precision climate normals that generate-temperature-model.py (MERRA-2) and
+era5.process_precipitation (ERA5) save in images/, which is what those generators shrink into the app's models. The
+app_model_* functions read the shrunken models the way the app does (HistoricMonthlyTemperatureRangeRepo,
+HistoricMonthlyPrecipitationRepo), to measure how far the app sees from the source. The daily temperatures are
+interpolated and cooled to the elevation as the app does (HistoricTemperatureRepo and HistoricTemperatureService).
+"""
+import functools
+import math
+import os
+import warnings
+from datetime import date, timedelta
+
+import numpy as np
+from PIL import Image
+
+from scripts import load_pixels
+from scripts.files import monthly_files
+from scripts.weather_paths import ROOT, model_path
+
+NORMALS_START_YEAR = 1991
+NORMALS_END_YEAR = 2020
+
+TEMPERATURE_SIZE = (576, 361)
+TEMPERATURE_ROW_DEGREES = 0.5
+PRECIPITATION_SIZE = (1440, 720)
+HARMONICS = 4
+DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+LAPSE_RATE_C_PER_M = 0.0065
+ABSOLUTE_ZERO_C = -273.15
+
+# WHY: These are printed by generate-temperature-model.py and generate-precipitation-model.py, and must be updated when
+# the models are regenerated (the images alone don't hold them)
+TEMPERATURE_MODELS = {
+    "T2MMIN": dict(
+        a=[7.501739978937039, 5.413969975824311, 21.138197621731482, 29.566794657662687, 35.62256274775451,
+           88.88629055054261, 99.45095993807621, 125.79888140221307, 114.07951390332093],
+        b=[18.745699481670854, 29.572524010505866, 7.553063666579181, 2.918301145235703, 4.930826481866384,
+           1.2140325705210344, 1.3450998465220136, 0.7235540946324646, 1.282492296914194],
+        latitude_trend=[26.221280651958807, -1.0207776340699977, -21.56547273042308, 4.195560445789451,
+                        -25.336009333733315],
+    ),
+    "T2MMAX": dict(
+        a=[7.709349528027072, 5.189169209136491, 20.03953671972627, 28.008160806051006, 33.61514510543693,
+           88.22570886867366, 101.28170061607227, 162.36093326747266, 101.82051748444593],
+        b=[14.93543791613947, 31.90982674529993, 6.240338423615686, 3.459561824798583, 4.65315517067565,
+           1.4013398885726946, 1.2748637199401842, 0.7270233829816135, 1.5395452215317444],
+        latitude_trend=[29.28949352280773, 3.2050577284753032, -14.849103847257076, 0.31804828419864367,
+                        -31.381918255889566],
+    ),
+}
+PRECIPITATION_A = 4.417794704437256
+
+
+def red_channel(*path):
+    return np.asarray(Image.open(model_path(*path)).convert("RGB"))[:, :, 0].astype(np.float64)
+
+
+@functools.lru_cache(maxsize=None)
+def temperature_images(name):
+    model = TEMPERATURE_MODELS[name]
+    return [(red_channel("temperatures", f"{name}-{i}.webp") / a - b).astype(np.float32)
+            for i, (a, b) in enumerate(zip(model["a"], model["b"]))]
+
+
+@functools.lru_cache(maxsize=None)
+def precipitation_images():
+    return [(red_channel("precipitation", f"precipitation-{month}.webp") / PRECIPITATION_A) ** 2
+            for month in range(1, 13)]
+
+
+def normal_paths(name):
+    return [os.path.join(ROOT, path) for path in monthly_files(NORMALS_START_YEAR, NORMALS_END_YEAR, name)]
+
+
+def source_available():
+    return all(os.path.exists(path) for name in ("T2MMIN", "T2MMAX", "total_precipitation")
+               for path in normal_paths(name))
+
+
+@functools.lru_cache(maxsize=None)
+def use_source():
+    available = source_available()
+    if not available:
+        warnings.warn("The climate normals in images/ are missing (run generate-temperature-model.py and "
+                      "generate-precipitation-model.py), reading the app models instead")
+    return available
+
+
+@functools.lru_cache(maxsize=None)
+def normals(name):
+    return np.array([load_pixels(path) for path in normal_paths(name)], dtype=np.float32)
+
+
+def coordinate(latitude, longitude):
+    """Rounded to 1e-7 degrees, as Sol's Coordinate stores it"""
+    return round(latitude * 1e7) / 1e7, round(((longitude + 180) % 360 - 180) * 1e7) / 1e7
+
+
+def nearest_pixel(image, x, y):
+    """The closest pixel that exists, searching outward from the rounded position (NearestInterpolator)"""
+    height, width = image.shape
+    x_int, y_int = math.floor(x + 0.5), math.floor(y + 0.5)
+    for radius in range(max(width, height) + 1):
+        best, best_distance = None, math.inf
+        for cy in range(y_int - radius, y_int + radius + 1):
+            for cx in range(x_int - radius, x_int + radius + 1):
+                if max(abs(cx - x_int), abs(cy - y_int)) != radius or not (0 <= cx < width and 0 <= cy < height):
+                    continue
+                distance = (cx - x) ** 2 + (cy - y) ** 2
+                if distance < best_distance:
+                    best, best_distance = image[cy, cx], distance
+        if best is not None:
+            return best
+    return 0.0
+
+
+def bilinear(image, x, y):
+    """The value at a pixel position, falling back to the nearest pixel at the edges as the app does"""
+    x, y = np.float32(x), np.float32(y)
+    height, width = image.shape
+    x0, y0 = int(x), int(y)
+    if x0 + 1 >= width or y0 + 1 >= height:
+        return float(nearest_pixel(image, float(x), float(y)))
+    fx, fy = x - np.float32(x0), y - np.float32(y0)
+    top = image[y0, x0] * (1 - fx) + image[y0, x0 + 1] * fx
+    bottom = image[y0 + 1, x0] * (1 - fx) + image[y0 + 1, x0 + 1] * fx
+    return float(top * (1 - fy) + bottom * fy)
+
+
+def app_model_monthly_temperature_ranges(latitude, longitude):
+    """The sea level (low, high) mean daily temperature of January to December, as a 12 x 2 array in C"""
+    latitude, longitude = coordinate(latitude, longitude)
+    x = (longitude + 180) / (360 / TEMPERATURE_SIZE[0])
+    y = (90 - latitude) / TEMPERATURE_ROW_DEGREES
+    sin_latitude = math.sin(math.radians(latitude))
+    months = []
+    for name in ("T2MMIN", "T2MMAX"):
+        coefficients = [bilinear(image, x, y) for image in temperature_images(name)]
+        trend = 0.0
+        for c in reversed(TEMPERATURE_MODELS[name]["latitude_trend"]):
+            trend = trend * sin_latitude + c
+        coefficients[0] += trend
+        values = []
+        for month in range(12):
+            angle = 2 * math.pi * month / 12
+            value = coefficients[0]
+            for h in range(1, HARMONICS + 1):
+                value += coefficients[2 * h - 1] * math.cos(h * angle) + coefficients[2 * h] * math.sin(h * angle)
+            values.append(np.float32(value))
+        months.append(values)
+    lows, highs = np.array(months, dtype=np.float32)
+    return np.column_stack([np.minimum(lows, highs), np.maximum(lows, highs)])
+
+
+def app_model_monthly_precipitation_mm(latitude, longitude):
+    """The precipitation in January to December in mm"""
+    latitude, longitude = coordinate(latitude, longitude)
+    x = (longitude + 180) / (360 / PRECIPITATION_SIZE[0])
+    y = (90 - latitude) / (180 / PRECIPITATION_SIZE[1])
+    column, row = int(np.float32(x)), int(np.float32(y))
+    daily = [np.float32(image[row, column]) / np.float32(30) for image in precipitation_images()]
+    return np.array([daily[m] * np.float32(DAYS_IN_MONTH[m]) for m in range(12)], dtype=np.float32)
+
+
+def source_monthly_temperature_ranges(latitude, longitude):
+    """The sea level (low, high) mean daily temperature of January to December, as a 12 x 2 array in C"""
+    latitude, longitude = coordinate(latitude, longitude)
+    lows, highs = (sample_normals(normals(name), latitude, longitude) for name in ("T2MMIN", "T2MMAX"))
+    return np.column_stack([np.minimum(lows, highs), np.maximum(lows, highs)])
+
+
+def sample_normals(images, latitude, longitude):
+    """
+    Bilinear interpolation of the grid, which has a node at each pole and wraps around the antimeridian
+    (generate-temperature-test-data.py)
+    """
+    _, height, width = images.shape
+    row = (90 - latitude) * (height - 1) / 180
+    column = (longitude + 180) / 360 * width
+    top = min(int(row), height - 2)
+    left = int(column) % width
+    right = (left + 1) % width
+    fy, fx = np.float32(row - top), np.float32(column - math.floor(column))
+    upper = images[:, top, left] * (1 - fx) + images[:, top, right] * fx
+    lower = images[:, top + 1, left] * (1 - fx) + images[:, top + 1, right] * fx
+    return (upper * (1 - fy) + lower * fy).astype(np.float32)
+
+
+def source_monthly_precipitation_mm(latitude, longitude):
+    """The precipitation in January to December in mm, from the ERA5 daily mean in meters of each month"""
+    latitude, longitude = coordinate(latitude, longitude)
+    meters_per_day = normals("total_precipitation")
+    _, height, width = meters_per_day.shape
+    column = min(int(np.float32((longitude + 180) / (360 / width))), width - 1)
+    row = min(int(np.float32((90 - latitude) / (180 / height))), height - 1)
+    daily_mm = np.maximum(meters_per_day[:, row, column], 0) * np.float32(1000)
+    return (daily_mm * np.array(DAYS_IN_MONTH, dtype=np.float32)).astype(np.float32)
+
+
+def monthly_temperature_ranges(latitude, longitude):
+    """The sea level (low, high) mean daily temperature of January to December, as a 12 x 2 array in C"""
+    if use_source():
+        return source_monthly_temperature_ranges(latitude, longitude)
+    return app_model_monthly_temperature_ranges(latitude, longitude)
+
+
+def monthly_precipitation_mm(latitude, longitude):
+    """The precipitation in January to December in mm"""
+    if use_source():
+        return source_monthly_precipitation_mm(latitude, longitude)
+    return app_model_monthly_precipitation_mm(latitude, longitude)
+
+
+def at_elevation(temperatures, elevation_m):
+    """Sea level temperatures cooled to an elevation, as Meteorology.getTemperatureAtElevation does"""
+    cooled = np.float32(temperatures) - np.float32(LAPSE_RATE_C_PER_M) * np.float32(elevation_m)
+    return np.maximum(cooled, np.float32(ABSOLUTE_ZERO_C))
+
+
+def month_day_values(year, monthly):
+    """The monthly values as (days from July 1 of the year, value) from November before to February after the year"""
+    middle = date(year, 7, 1)
+    months = [(year - 1, 11), (year - 1, 12)] + [(year, m) for m in range(1, 13)] + [(year + 1, 1), (year + 1, 2)]
+    days = np.array([(date(y, m, 15) - middle).days for y, m in months], dtype=np.float32)
+    values = np.array([monthly[m - 1] for _, m in months], dtype=np.float32)
+    return middle, days, values
+
+
+def interpolate_monthly(year, monthly, days_from_middle):
+    """MonthlyValueInterpolator: the cubic through the 2 monthly values on each side of the day"""
+    _, days, values = month_day_values(year, monthly)
+    x = np.asarray(days_from_middle, dtype=np.float32)
+    last_before = np.searchsorted(days, x, side="right") - 1
+    start = np.clip(last_before - 1, 0, len(days) - 4)
+    result = np.zeros(len(x), dtype=np.float32)
+    for k in range(4):
+        weight = np.ones(len(x), dtype=np.float32)
+        for m in range(4):
+            if m != k:
+                weight *= (x - days[start + m]) / (days[start + k] - days[start + m])
+        result += weight * values[start + k]
+    return result
+
+
+def daily_temperature_ranges(monthly_ranges, elevation_m, year):
+    """Every date of the year mapped to the (low, high) mean daily temperature in C cooled to the elevation"""
+    dates = [date(year, 1, 1) + timedelta(days=i) for i in range((date(year + 1, 1, 1) - date(year, 1, 1)).days)]
+    days = [(d - date(year, 7, 1)).days for d in dates]
+    low = interpolate_monthly(year, monthly_ranges[:, 0], days)
+    high = interpolate_monthly(year, monthly_ranges[:, 1], days)
+    low, high = np.minimum(low, high), np.maximum(low, high)
+    return dict(zip(dates, zip(at_elevation(low, elevation_m), at_elevation(high, elevation_m))))
