@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 import numpy as np
 
 from scripts import weather_climate, weather_stations
-from scripts.weather_features import SOUTHERN_SEASON_OFFSET_DAYS, DAYS_PER_YEAR, STANDARD_PRESSURE_HPA, tide
+from scripts.weather_features import (SOUTHERN_SEASON_OFFSET_DAYS, DAYS_PER_YEAR, STANDARD_PRESSURE_HPA, tide,
+                                     daily_wind_and_cloud)
 from scripts.weather_network import DIFFERENCE_HOURS, CONDITIONS, CLOUD_TYPES, LOGGED_SKY_WINDOWS
 from scripts.weather_stations import Weather
 
@@ -383,6 +384,7 @@ class Forecaster:
         self.daily = {}
         for year in sorted({int(o["time"][:4]) for o in station.observations}):
             self.daily.update(weather_climate.daily_temperature_ranges(monthly, info["elevation_m"], year))
+        self.daily_climate = daily_wind_and_cloud(self.latitude, self.longitude, station.observations)
 
     def features(self, seconds, readings):
         """The values of every network feature for the readings (oldest first), or None when there is too little
@@ -409,6 +411,7 @@ class Forecaster:
                                                            if self.latitude < 0 else np.float32(0))
         season = np.float32(2 * math.pi) * season_day / np.float32(DAYS_PER_YEAR)
         low, high = self.daily[now.date()]
+        wind_east, wind_north, cloud = self.daily_climate[now.date()]
         values.update({
             "solar_hour_sine": np.sin(np.float32(2 * math.pi) * solar_hour / np.float32(24)),
             "solar_hour_cosine": np.cos(np.float32(2 * math.pi) * solar_hour / np.float32(24)),
@@ -417,6 +420,8 @@ class Forecaster:
             "low_temperature": low, "high_temperature": high,
             "log_monthly_precipitation": np.log(np.float32(1) + self.precipitation[now.month - 1]),
             "log_annual_precipitation": np.log(np.float32(1) + self.annual_precipitation),
+            "prevailing_wind_east": wind_east, "prevailing_wind_north": wind_north,
+            "cloud_cover": cloud,
         })
         for window in LOGGED_SKY_WINDOWS:
             for name in ["clear"] + [t.lower() for t in CLOUD_TYPES]:

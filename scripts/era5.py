@@ -48,19 +48,18 @@ def __download(start_year, end_year, variable, dataset):
     )
 
 
-def download(start_year=1991, end_year=2020, redownload=False):
-
+def __sign_in():
+    # Follow these instructions to get a key: https://cds.climate.copernicus.eu/how-to-api#install-the-cds-api-client
     if not os.path.exists('.cdsapirc'):
         key = input("CDS API key: ")
         with open('.cdsapirc', 'w') as f:
             f.write(f'url: https://cds.climate.copernicus.eu/api\n')
             f.write(f'key: {key}\n')
+    os.environ["CDSAPI_RC"] = os.path.abspath('.cdsapirc')
 
-    with open('.cdsapirc', 'r') as f:
-        lines = f.readlines()
-    with open(f'/home/vscode/.cdsapirc', 'w') as f:
-        for line in lines:
-            f.write(line)
+
+def download(start_year=1991, end_year=2020, redownload=False):
+    __sign_in()
 
     if redownload or not os.path.exists(
         f"{source_folder}/relative_humidity-{start_year}-{end_year}.nc"

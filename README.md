@@ -18,6 +18,30 @@ To get the temperature in a month, the app reads the 9 values at the location, r
 
 The test data for the model can be generated with generate-temperature-test-data.py.
 
+### Wind
+Generated with generate-wind-model.py.
+
+The wind model is the mean 10 m wind of each month, generated using the MERRA-2 reanalysis data (the 1991 - 2020 climate normal). It is generated using the following steps, separately for the eastward (U10M) and northward (V10M) wind:
+1. Download the U10M and V10M variables from the MERRA-2 monthly means.
+2. Calculate the climate average of each month.
+3. Save the annual cycle of every cell the same way as the temperature model (steps 3 to 6), with both quantities sharing the size budget.
+
+To get the wind in a month, the app reads the 5 values at the location (the mean and 2 harmonics), reverses the stretch, adds the latitude polynomial back to the mean, and sums the harmonics for the month.
+
+The test data for the model can be generated with generate-wind-test-data.py.
+
+### Cloud
+Generated with generate-cloud-model.py.
+
+The cloud model is the mean fraction of the sky covered by cloud (0 to 1) in each month, generated using the MERRA-2 reanalysis data (the 1991 - 2020 climate normal). It is generated using the following steps:
+1. Download the CLDTOT variable from the MERRA-2 monthly mean radiation diagnostics.
+2. Calculate the climate average of each month.
+3. Save the annual cycle of every cell the same way as the temperature model (steps 3 to 6).
+
+The app reads it the same way as the temperature model.
+
+The test data for the model can be generated with generate-cloud-test-data.py.
+
 ### Precipitation
 Generated with generate-precipitation-model.py.
 
@@ -136,6 +160,10 @@ Climatic Research Unit (University of East Anglia) and Met Office (https://cruda
 ## MERRA-2
 Global Modeling and Assimilation Office (GMAO) (2015), MERRA-2 statM_2d_slv_Nx: 2d,Monthly,Aggregated Statistics,Single-Level,Assimilation,Single-Level Diagnostics V5.12.4, Greenbelt, MD, USA, Goddard Earth Sciences Data and Information Services Center (GES DISC), Accessed: 2023-05-22, 10.5067/KVIMOMCUO83U
 
+Global Modeling and Assimilation Office (GMAO) (2015), MERRA-2 tavgM_2d_slv_Nx: 2d,Monthly mean,Time-Averaged,Single-Level,Assimilation,Single-Level Diagnostics V5.12.4, Greenbelt, MD, USA, Goddard Earth Sciences Data and Information Services Center (GES DISC), Accessed: 2026-11-30, 10.5067/AP1B0BA5PD2K
+
+Global Modeling and Assimilation Office (GMAO) (2015), MERRA-2 tavgM_2d_rad_Nx: 2d,Monthly mean,Time-Averaged,Single-Level,Assimilation,Radiation Diagnostics V5.12.4, Greenbelt, MD, USA, Goddard Earth Sciences Data and Information Services Center (GES DISC), Accessed: 2026-11-30, 10.5067/OU3HJDS973O0
+
 ## ETOPO 2022
 NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second
 Global Relief Model. NOAA National Centers for Environmental Information.
@@ -218,7 +246,7 @@ https://archive.org/details/MLS_Full_Cell_Export_Final
 # Weather forecast
 The weather forecast model is a small neural network that Trail Sense uses to forecast precipitation, storms, wind, thunderstorms, snow and the sky for the next 24 hours. It is trained and benchmarked here, and the app only reads the exported network (WeatherNetworkCoefficients.kt).
 
-**Inputs** (the features of WeatherModel.kt): the sea level pressure with the daily pressure tide removed, its change over the past 1 to 48 hours (16 differences), how many hours of pressure history there are, the solar time of day and the time of year (as sines and cosines), the absolute latitude, the typical low and high temperature of the day (the climate at the elevation of the location), the log of the precipitation of the month and of the year, and the clouds (or clear sky) the user logged in the past hour and 1 to 4 hours ago. Without a pressure history the pressure inputs are 0.
+**Inputs** (the features of WeatherModel.kt): the sea level pressure with the daily pressure tide removed, its change over the past 1 to 48 hours (16 differences), how many hours of pressure history there are, the solar time of day and the time of year (as sines and cosines), the absolute latitude, the typical low and high temperature of the day (the climate at the elevation of the location), the log of the precipitation of the month and of the year, the mean 10 m wind of the day (east and north), the mean cloud cover of the day, and the clouds (or clear sky) the user logged in the past hour and 1 to 4 hours ago. Without a pressure history the pressure inputs are 0.
 
 **Outputs**: precipitation, storm and wind in only the next 3 hours, in both the next 3 hours and 3 to 12 hours, or in only 3 to 12 hours, a thunderstorm in the next 12 hours, precipitation in 12 to 24 hours, clear or overcast sky in the next 3 hours and in 12 to 24 hours, and whether the precipitation is mostly snow. Outputs that can't happen together share a softmax with a "none" case, and the rest are sigmoids. The script also picks the threshold of every forecast for each sensitivity (and for the storm alert).
 
@@ -226,7 +254,7 @@ The network is trained on hourly airport observations (ASOS from the Iowa Enviro
 
 ### Steps
 1. **Download the stations** with `python download-weather-stations.py` (or pass station ids to only download those). The hourly observations are saved to source/weather/ (one `<id>.csv.gz` per station, and stations.csv). The series are listed in scripts/weather_stations.py; the US stations use a rolling year ending at `YEAR_END`.
-2. **Climate inputs** need no step beyond the temperature and precipitation generators: the monthly normals of each station are read from the full precision climate normals they save in images/ (MERRA-2 T2MMIN and T2MMAX brought to sea level with the ETOPO cell mean elevation, and the ERA5 daily precipitation, so run `python generate-temperature-model.py` and `python generate-precipitation-model.py` first, or `recalculate_normals = True` in the former to refresh them). They are sampled bilinearly (precipitation: the pixel the app reads), then the daily low and high interpolate between the month centers with a cubic and cool at 6.5 C per km of elevation, as the app does. When images/ has no normals the app models (output/temperatures and output/precipitation, or the copy in the Trail Sense app) are read the way the app reads them instead, which needs the stretch and trend coefficients in scripts/weather_climate.py updated when the temperature model is regenerated. `python -m scripts.weather_source_comparison` prints how far the source is from the app models at the stations.
+2. **Climate inputs** need no step beyond the climate generators: the monthly normals of each station are read from the full precision climate normals they save in images/ (MERRA-2 T2MMIN and T2MMAX brought to sea level with the ETOPO cell mean elevation, the ERA5 daily precipitation, the MERRA-2 10 m wind and the MERRA-2 cloud cover, so run `python generate-temperature-model.py`, `python generate-precipitation-model.py`, `python generate-wind-model.py` and `python generate-cloud-model.py` first, or `recalculate_normals = True` in the first to refresh them). They are sampled bilinearly (precipitation: the pixel the app reads), then the daily values interpolate between the month centers with a cubic, and the daily low and high cool at 6.5 C per km of elevation, as the app does. When images/ has no normals the app models (output/temperatures, output/precipitation, output/wind and output/cloud, or the copies in the Trail Sense app) are read the way the app reads them instead, which needs the stretch and trend coefficients in scripts/weather_climate.py updated when those models are regenerated. `python -m scripts.weather_source_comparison` prints how far the source is from the app models at the stations.
 3. **Train** with `python generate-weather-model.py`. It writes output/weather/WeatherNetworkCoefficients.kt and output/weather/weather_network_golden.csv, and prints the held out scores. Use `--no-write` to only print scores. Experiments are set with environment variables: `WEATHER_FOLDS=longitude` holds out 72 degree bands of longitude (whole continents at a time) instead of the default seeded random sites, which is how to judge overfitting, since random folds keep a held out station's neighbors in training and so can't show whether the model extrapolates to regions it never saw; `WEATHER_HIDDEN_LAYERS` (default 32,32), `WEATHER_SEED`, and `WEATHER_PROBE` (a JSON file of named feature maps to print the forecast of). `WEATHER_STATIONS`, `WEATHER_EPOCHS` and `WEATHER_PROCESSES` shorten a run to test the code. Training uses every core by default and a few GB of memory. The held out scores are followed by the forecast after a cold season pressure rise at stations whose geography differs.
 4. **Benchmark** with `python benchmark-weather-model.py`. It runs the network through the same forecast as the app (smoothing the pressure with a loess filter, removing the tide, the model's features, the sensitivity thresholds) for every hour of every station, and writes output/weather/benchmark/results.csv and report.md (POD, FAR, CSI, HSS and rates of each forecast for every station, and the station means). `--short-history` also scores short and patchy histories (short-history.md), `--coefficients FILE` scores another network (by default the trained one, or the one in the Trail Sense repo), and `--stations` and `--processes` limit it.
 5. **Use the model in the app** by copying output/weather/WeatherNetworkCoefficients.kt to app/src/main/java/com/kylecorry/trail_sense/tools/weather/domain/forecasting/model/ and output/weather/weather_network_golden.csv to app/src/test/resources/weather/ in Trail Sense. The generated .kt says in its header comment that it comes from this repo's generate-weather-model.py.

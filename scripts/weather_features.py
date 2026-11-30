@@ -66,6 +66,7 @@ def load_rows(options, stations=None):
             daily_temperatures.update(
                 weather_climate.daily_temperature_ranges(monthly_temperature, station["elevation_m"], year))
         annual_precipitation = sum(precipitation.values())
+        daily_climate = daily_wind_and_cloud(latitude, longitude, observations)
         times, wet, frozen, storm, windy, thunder, clear, overcast = [], [], [], [], [], [], [], []
         hourly = {}
         for o in observations:
@@ -99,10 +100,13 @@ def load_rows(options, stations=None):
             i0 = bisect.bisect_left(times, t)
             i3, i12, i24 = (bisect.bisect_right(times, t + timedelta(hours=h)) for h in (3, 12, 24))
             low, high = daily_temperatures[t.date()]
+            wind_east, wind_north, cloud = daily_climate[t.date()]
             rows.append(dict(
                 station=sid, t=t, history=history, latitude=latitude, day_of_year=t.timetuple().tm_yday,
                 low=float(low), high=float(high), precipitation_mm=float(precipitation[t.month]),
                 annual_precipitation_mm=float(annual_precipitation),
+                wind_east=float(wind_east), wind_north=float(wind_north),
+                cloud=float(cloud),
                 solar_hour=(t.hour + t.minute / 60 + longitude / 15) % 24,
                 **{f"{window}_sky": logged_sky(sky_reports, sky_times, t, *hours)
                    for window, hours in LOGGED_SKY_WINDOWS.items()},
@@ -115,6 +119,16 @@ def load_rows(options, stations=None):
                 snow_12h_to_24h=mostly_frozen(wet[i12:i24], frozen[i12:i24]),
             ))
     return rows
+
+
+def daily_wind_and_cloud(latitude, longitude, observations):
+    """Every date of the years of the observations mapped to the (east wind, north wind, cloud cover)"""
+    monthly = np.column_stack([weather_climate.monthly_wind(latitude, longitude),
+                               weather_climate.monthly_cloud(latitude, longitude)])
+    daily = {}
+    for year in sorted({int(o["time"][:4]) for o in observations}):
+        daily.update(weather_climate.daily_values(monthly, year))
+    return daily
 
 
 def event_windows(soon, later):
@@ -242,6 +256,9 @@ def features(rows, histories, skies, options, has_pressure=True):
         "high_temperature": column("high"),
         "log_monthly_precipitation": np.log1p(column("precipitation_mm")),
         "log_annual_precipitation": np.log1p(column("annual_precipitation_mm")),
+        "prevailing_wind_east": column("wind_east"),
+        "prevailing_wind_north": column("wind_north"),
+        "cloud_cover": column("cloud"),
         **{f"{window}_clear": clear.astype(float) for window, (clear, _) in skies.items()},
         **{f"{window}_{name.lower()}": types[:, i].astype(float)
            for window, (_, types) in skies.items() for i, name in enumerate(CLOUD_TYPES)},

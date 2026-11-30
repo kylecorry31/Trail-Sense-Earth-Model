@@ -1,18 +1,11 @@
 from scripts import etopo, merra2
-from scripts.files import monthly_files
-from scripts.grid import area_weights
-from scripts.report import print_stretch
+from scripts.harmonic_model import save_harmonic_model
 from scripts.operators import (
     process,
     Replace,
     GridCellMean,
     AdjustForElevation,
     ClimateNormal,
-    ClimateHarmonics,
-    RemoveLatitudeTrend,
-    WebpQualityOptions,
-    Stretch,
-    FitToBudget,
     Save,
 )
 
@@ -39,7 +32,6 @@ elevation_invalid_value = -99999
 lapse_rate = 0.0065
 
 names = ["T2MMAX", "T2MMIN"]
-quantities = {name: monthly_files(start_year, end_year, name) for name in names}
 
 
 def calculate_climate_normals():
@@ -71,49 +63,7 @@ def calculate_climate_normals():
 if recalculate_normals:
     calculate_climate_normals()
 
-mean_index = ClimateHarmonics.MEAN_INDEX
-images_per_quantity = 1 + 2 * harmonics
-# Errors are weighted by the ground area of each pixel
-weights = area_weights(rows, columns)
-
-# The mean counts in every month, while each cosine and sine counts in half of them on average
-importance_per_quantity = [1 if i == mean_index else 0.5 for i in range(images_per_quantity)]
-
-harmonic_images = []
-trends = {}
-for name, files in quantities.items():
-    images, results = process(
-        files,
-        ClimateHarmonics(harmonics, trend_degree),
-        show_progress=True,
-    )
-    harmonic_images += images
-    trends[name] = results.of(RemoveLatitudeTrend)["trends"][mean_index]
-
-# The images of both quantities share the size budget
-_, results = process(
-    harmonic_images,
-    FitToBudget(
-        WebpQualityOptions(qualities, Stretch(calculate_per_image=True), weights=weights),
-        size_budget_bytes,
-        importance=importance_per_quantity * len(quantities),
-    ),
-    Save(lambda i: f"output/temperatures/{names[i // images_per_quantity]}-{i % images_per_quantity}.webp"),
+save_harmonic_model(
+    names, start_year, end_year, harmonics, trend_degree, size_budget_bytes, qualities,
+    "output/temperatures/{name}-{index}.webp",
 )
-chosen = results.of(FitToBudget)["chosen"]
-
-total_size = sum(len(option["data"]) for option in chosen)
-print(f"Saved {total_size / 1000:.0f} KB of the {size_budget_bytes / 1000:.0f} KB budget")
-print("Qualities:", [option["quality"] for option in chosen])
-print()
-
-# Each image is value = pixel / a - b
-coefficients = results.of(FitToBudget)["coefficients"]
-for index, name in enumerate(names):
-    name_coefficients = coefficients[index * images_per_quantity:(index + 1) * images_per_quantity]
-    print_stretch(
-        name,
-        name_coefficients,
-        f"images 0 to {images_per_quantity - 1}: the mean, then the cosine and sine of each harmonic. value = pixel / a - b",
-    )
-    print("    mean latitude trend (lowest power of sin(latitude) first):", trends[name])
