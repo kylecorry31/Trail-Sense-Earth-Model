@@ -22,8 +22,8 @@ CLOUD_TYPES = ("Cirrus", "Cirrocumulus", "Cirrostratus", "Altocumulus", "Altostr
 DIFFERENCE_HOURS = [1, 2, 3, 4, 6, 8, 10, 12, 15, 18, 21, 24, 30, 36, 42, 48]
 DIFFERENCES = [f"pressure_difference_{h}h" for h in DIFFERENCE_HOURS]
 BASE_FEATURES = ["pressure_from_standard"] + DIFFERENCES + ["has_pressure", "pressure_history_hours"] + [
-    "solar_hour_sine", "solar_hour_cosine", "season_sine", "season_cosine", "absolute_latitude",
-    "low_temperature", "high_temperature", "log_monthly_precipitation", "log_annual_precipitation",
+    "solar_hour_sine", "solar_hour_cosine", "season_sine", "season_cosine",
+    "low_temperature", "high_temperature", "log_monthly_precipitation",
     "prevailing_wind_east", "prevailing_wind_north", "cloud_cover"] + [
     f"{window}_{name}" for window in LOGGED_SKY_WINDOWS
     for name in ["clear"] + [name.lower() for name in CLOUD_TYPES]]

@@ -65,7 +65,6 @@ def load_rows(options, stations=None):
         for year in sorted({int(o["time"][:4]) for o in observations}):
             daily_temperatures.update(
                 weather_climate.daily_temperature_ranges(monthly_temperature, station["elevation_m"], year))
-        annual_precipitation = sum(precipitation.values())
         daily_climate = daily_wind_and_cloud(latitude, longitude, observations)
         times, wet, frozen, storm, windy, thunder, clear, overcast = [], [], [], [], [], [], [], []
         hourly = {}
@@ -104,7 +103,6 @@ def load_rows(options, stations=None):
             rows.append(dict(
                 station=sid, t=t, history=history, latitude=latitude, day_of_year=t.timetuple().tm_yday,
                 low=float(low), high=float(high), precipitation_mm=float(precipitation[t.month]),
-                annual_precipitation_mm=float(annual_precipitation),
                 wind_east=float(wind_east), wind_north=float(wind_north),
                 cloud=float(cloud),
                 solar_hour=(t.hour + t.minute / 60 + longitude / 15) % 24,
@@ -251,11 +249,9 @@ def features(rows, histories, skies, options, has_pressure=True):
         "solar_hour_cosine": np.cos(2 * np.pi * solar_hour / 24),
         "season_sine": np.sin(season),
         "season_cosine": np.cos(season),
-        "absolute_latitude": np.abs(latitude),
         "low_temperature": column("low"),
         "high_temperature": column("high"),
         "log_monthly_precipitation": np.log1p(column("precipitation_mm")),
-        "log_annual_precipitation": np.log1p(column("annual_precipitation_mm")),
         "prevailing_wind_east": column("wind_east"),
         "prevailing_wind_north": column("wind_north"),
         "cloud_cover": column("cloud"),

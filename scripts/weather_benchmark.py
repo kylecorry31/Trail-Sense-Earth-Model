@@ -380,7 +380,6 @@ class Forecaster:
         monthly = weather_climate.monthly_temperature_ranges(self.latitude, self.longitude)
         self.monthly_temperature = monthly
         self.precipitation = weather_climate.monthly_precipitation_mm(self.latitude, self.longitude)
-        self.annual_precipitation = np.float32(self.precipitation.sum(dtype=np.float64))
         self.daily = {}
         for year in sorted({int(o["time"][:4]) for o in station.observations}):
             self.daily.update(weather_climate.daily_temperature_ranges(monthly, info["elevation_m"], year))
@@ -416,10 +415,8 @@ class Forecaster:
             "solar_hour_sine": np.sin(np.float32(2 * math.pi) * solar_hour / np.float32(24)),
             "solar_hour_cosine": np.cos(np.float32(2 * math.pi) * solar_hour / np.float32(24)),
             "season_sine": np.sin(season), "season_cosine": np.cos(season),
-            "absolute_latitude": abs(self.latitude),
             "low_temperature": low, "high_temperature": high,
             "log_monthly_precipitation": np.log(np.float32(1) + self.precipitation[now.month - 1]),
-            "log_annual_precipitation": np.log(np.float32(1) + self.annual_precipitation),
             "prevailing_wind_east": wind_east, "prevailing_wind_north": wind_north,
             "cloud_cover": cloud,
         })

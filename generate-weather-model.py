@@ -4,7 +4,7 @@ stations in source/weather (python download-weather-stations.py), with the local
 precipitation models. Copy output/weather/WeatherNetworkCoefficients.kt into the app to use it.
 
 Inputs: the sea level pressure with the daily tide removed, its change over several past hours, how many hours of
-history there are, the time of day and year, latitude, the local climate, and the clouds (or clear sky) the user logged
+history there are, the time of day and year, the local climate, and the clouds (or clear sky) the user logged
 in the past hour and 1 to 4 hours ago.
 
 Add --no-write to only report the scores. See scripts/weather_network.py for the experiment options (environment
