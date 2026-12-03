@@ -1,6 +1,6 @@
 import os
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 STATIONS = os.path.join(ROOT, "source", "weather")
 OUTPUT = os.path.join(ROOT, "output", "weather")
 TRAIL_SENSE_ASSETS = os.environ.get(

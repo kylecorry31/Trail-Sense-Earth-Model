@@ -20,7 +20,7 @@ from PIL import Image
 
 from scripts import load_pixels
 from scripts.files import monthly_files
-from scripts.weather_paths import ROOT, model_path
+from scripts.weather.paths import ROOT, model_path
 
 NORMALS_START_YEAR = 1991
 NORMALS_END_YEAR = 2020

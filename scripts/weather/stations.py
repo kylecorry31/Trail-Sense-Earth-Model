@@ -12,7 +12,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from scripts.weather_paths import STATIONS
+from scripts.weather.paths import STATIONS
 
 YEAR_START = "2025-12-01"
 YEAR_END = "2026-11-28"
@@ -205,6 +205,11 @@ SERIES = [
     ("EGYP", "isd", "88889099999", None, None, "Mount Pleasant, Falkland Islands: Southern Ocean westerlies"),
     ("VRK", "isd", "24266099999", None, None, "Verkhoyansk, Russia: extreme continental Siberia"),
 ]
+
+GLOBAL_SERIES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "global_stations.csv")
+if os.path.exists(GLOBAL_SERIES_PATH):
+    with open(GLOBAL_SERIES_PATH, newline="") as f:
+        SERIES += [(row["id"], row["source"], row["station"], None, None, row["description"]) for row in csv.DictReader(f)]
 
 COLUMNS = ["time", "pressure_hpa", "temperature_c", "humidity_percent", "precipitation_mm",
            "weather", "gust_kt", "wind_kt", "sky_cover", "cloud_types"]
@@ -446,6 +451,22 @@ def is_plausible_pressure(observations, i):
     return abs(pressure - neighbours[len(neighbours) // 2]) <= MAX_PRESSURE_JUMP_HPA
 
 
+def save_series(directory, series_id, observations):
+    removed = 0
+    with gzip.open(os.path.join(directory, f"{series_id}.csv.gz"), "wt", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        for i, observation in enumerate(observations):
+            pressure = observation["pressure"]
+            if pressure != "" and not is_plausible_pressure(observations, i):
+                pressure = ""
+                removed += 1
+            writer.writerow([observation["time"], pressure, observation["temperature"], observation["humidity"],
+                             observation["precipitation"], observation["weather"], observation["gust"],
+                             observation["wind"], observation["sky"], observation["clouds"]])
+    return removed
+
+
 def download(selected_ids=()):
     """
     Downloads every series, replacing the stations already saved, or only the series with the given ids (keeping the
@@ -477,18 +498,7 @@ def download(selected_ids=()):
             observations, (latitude, longitude, elevation) = download_isd(station)
         if not observations:
             raise RuntimeError(f"No observations for {series_id}")
-        removed = 0
-        with gzip.open(os.path.join(STATIONS, f"{series_id}.csv.gz"), "wt", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(COLUMNS)
-            for i, observation in enumerate(observations):
-                pressure = observation["pressure"]
-                if pressure != "" and not is_plausible_pressure(observations, i):
-                    pressure = ""
-                    removed += 1
-                writer.writerow([observation["time"], pressure, observation["temperature"], observation["humidity"],
-                                 observation["precipitation"], observation["weather"], observation["gust"],
-                                 observation["wind"], observation["sky"], observation["clouds"]])
+        removed = save_series(STATIONS, series_id, observations)
         index[series_id] = [series_id, latitude, longitude, elevation, description]
         print(f"{series_id}: {len(observations)} observations, {removed} implausible pressures removed")
 
@@ -496,6 +506,15 @@ def download(selected_ids=()):
         writer = csv.writer(f)
         writer.writerow(["id", "latitude", "longitude", "elevation_m", "description"])
         writer.writerows(index[series[0]] for series in SERIES if series[0] in index)
+
+
+def download_missing():
+    if not os.path.exists(os.path.join(STATIONS, "stations.csv")):
+        download()
+        return
+    missing = [series[0] for series in SERIES if not os.path.exists(os.path.join(STATIONS, f"{series[0]}.csv.gz"))]
+    if missing:
+        download(missing)
 
 
 def load_stations():
@@ -508,7 +527,7 @@ def load_observations(station_id):
     """The observations of a station as rows of text, in time order"""
     path = os.path.join(STATIONS, f"{station_id}.csv.gz")
     if not os.path.exists(path):
-        raise FileNotFoundError(f"{path} is missing, run download-weather-stations.py")
+        raise FileNotFoundError(f"{path} is missing, run generate-weather-model.py")
     with gzip.open(path, "rt") as f:
         return sorted(csv.DictReader(f), key=lambda row: row["time"])
 

@@ -9,14 +9,12 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-from scripts import weather_climate, weather_stations
-from scripts.weather_network import CLOUD_TYPES, DIFFERENCE_HOURS, LOGGED_SKY_WINDOWS, CONDITIONS
-from scripts.weather_stations import Weather
+from scripts.weather import climate as weather_climate, stations as weather_stations
+from scripts.weather.network import CLOUD_TYPES, DIFFERENCE_HOURS, LOGGED_SKY_WINDOWS, CONDITIONS
+from scripts.weather.stations import Weather
 
 STANDARD_PRESSURE_HPA = 1013
 MINIMUM_CHANGE_HOURS = 2
-# WHY: Consecutive hours are nearly identical, so every third hour keeps the fit fast without losing information
-SAMPLE_HOURS = 3
 OBSERVED_SKY_SHARE = 0.3
 NO_PRESSURE_SHARE = 0.5
 NO_PRESSURE_SKY_SHARE = 0.6
@@ -91,7 +89,7 @@ def load_rows(options, stations=None):
         last = times[-1]
         for k in keys:
             t = hourly[k][0]
-            if k - keys[0] < 24 or t + timedelta(hours=24) > last or t.hour % SAMPLE_HOURS != 0:
+            if k - keys[0] < 24 or t + timedelta(hours=24) > last or t.hour % options.sample_hours != 0:
                 continue
             history = np.array([hourly[k - h][1] if (k - h) in hourly else np.nan for h in range(HISTORY_HOURS + 1)])
             if not has_old_enough_reading(history):

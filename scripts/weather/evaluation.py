@@ -7,7 +7,7 @@ import os
 
 import numpy as np
 
-from scripts.weather_network import (
+from scripts.weather.network import (
     CONDITIONS, DERIVED, EVENTS, FOLDS, FORECASTS, SENSITIVE_FORECASTS, SENSITIVITIES, SENSITIVITY_RATES, SKIES, derive,
 )
 

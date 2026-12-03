@@ -1,16 +1,11 @@
 """
-The weather forecast network: its inputs and outputs, training, and the Kotlin file (WeatherNetworkCoefficients.kt) the
-app reads it from.
-
 Outputs: precipitation, storm and wind in only the next 3 hours, in both the next 3 hours and 3 to 12 hours, or in
 only 3 to 12 hours, thunderstorm in 12 hours, precipitation in 12 to 24 hours, clear or overcast sky in the next 3 hours
 and in 12 to 24 hours, and whether the precipitation is mostly snow. Outputs that can't happen together share a softmax
 with a "none" case; the rest are sigmoids.
 """
-import csv
 import math
 import os
-import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -67,9 +62,10 @@ def longitude_fold(longitude):
 @dataclass(frozen=True)
 class Options:
     """
-    The experiment options, from the environment by default: WEATHER_FOLDS (longitude to hold out 72 degree bands of
-    longitude, by default random sites), WEATHER_HIDDEN_LAYERS (ex. 32,32) and WEATHER_SEED. To test the code on a small run: WEATHER_EPOCHS, WEATHER_STATIONS (a list of station ids) and
-    WEATHER_PROCESSES (the number of training processes, by default one per core).
+    The training options. fold_by is "site" (random stations) or "longitude" (72 degree bands of longitude), stations
+    limits the samples to those station ids (an empty tuple is every station), processes is the number of CPU training
+    processes (None is one per core), sample_hours is the hours between the samples of a station, and lr_decay decays
+    the learning rate to 5% along a cosine over the training (GPU trainer only).
     """
     fold_by: str = "site"
     hidden_layers: tuple = (32, 32)
@@ -77,9 +73,14 @@ class Options:
     epochs: int = EPOCHS
     stations: tuple = ()
     processes: int = None
+    sample_hours: int = 3
+    l2_penalty: float = L2_PENALTY
+    lr_decay: bool = False
 
     @staticmethod
     def from_environment():
+        """The options from WEATHER_FOLDS, WEATHER_HIDDEN_LAYERS (ex. 32,32), WEATHER_SEED, WEATHER_EPOCHS,
+        WEATHER_STATIONS (station ids, comma separated), WEATHER_PROCESSES, WEATHER_SAMPLE_HOURS and WEATHER_LR_DECAY"""
         return Options(
             "longitude" if os.environ.get("WEATHER_FOLDS") == "longitude" else "site",
             tuple(int(n) for n in os.environ.get("WEATHER_HIDDEN_LAYERS", "32,32").split(",")),
@@ -87,6 +88,8 @@ class Options:
             int(os.environ.get("WEATHER_EPOCHS", str(EPOCHS))),
             tuple(filter(None, os.environ.get("WEATHER_STATIONS", "").split(","))),
             int(os.environ["WEATHER_PROCESSES"]) if "WEATHER_PROCESSES" in os.environ else None,
+            int(os.environ.get("WEATHER_SAMPLE_HOURS", "3")),
+            lr_decay=bool(os.environ.get("WEATHER_LR_DECAY")),
         )
 
     @property
@@ -187,7 +190,7 @@ def train(X, Y, known, options, seed=None):
             gradients = [None] * len(params)
             for layer in range(len(params) // 2 - 1, -1, -1):
                 weights = params[2 * layer]
-                gradients[2 * layer] = activations[layer].T @ delta + L2_PENALTY * weights
+                gradients[2 * layer] = activations[layer].T @ delta + options.l2_penalty * weights
                 gradients[2 * layer + 1] = delta.sum(0)
                 if layer > 0:
                     delta = (delta @ weights.T) * (pre_activations[layer - 1] > 0)
@@ -205,126 +208,18 @@ def train_fold(args):
     return train(X[train_mask], Y[train_mask], known[train_mask], options)
 
 
-def camel_case(name, capitalize=False):
-    words = name.split("_")
-    head = words[0].capitalize() if capitalize else words[0]
-    return head + "".join(word.capitalize() for word in words[1:])
+def held_out(fold_networks, X, fold, outputs):
+    """The chance of each output on every row, from the network trained without that row's fold"""
+    probability = np.zeros((len(X), outputs))
+    for k, network in enumerate(fold_networks):
+        probability[fold == k] = network.predict(X[fold == k])
+    return probability
 
 
-def kotlin_floats(values):
-    return "floatArrayOf(" + ", ".join(f"{v:.7g}f" if np.float32(v) != 0 else "0f" for v in values) + ")"
-
-
-def kotlin_matrix(rows, indent):
-    return "Matrix.create(\n" + indent + "    arrayOf(\n" + ",\n".join(
-        indent + "        " + kotlin_floats(row) for row in rows) + "\n" + indent + "    )\n" + indent + ")"
-
-
-def kotlin_thresholds(levels, name=None):
-    value = lambda level: levels[level] if name is None else levels[level][name]
-    return f"SensitivityThresholds({value('low'):.7g}f, {value('medium'):.7g}f, {value('high'):.7g}f)"
-
-
-def write_kotlin(path, network, features, thresholds, alert_thresholds):
-    """
-    Writes WeatherNetworkCoefficients.kt.
-    :param thresholds: for each sensitivity, the threshold of each of FORECASTS
-    :param alert_thresholds: the storm alert threshold of each sensitivity
-    """
-    hidden_layer_sizes = [len(bias) for _, bias in network.layers[:-1]]
-    indent = "        "
-    layer = lambda weights, bias: (f"    NeuralNetwork.LayerWeights(\n{indent}{kotlin_matrix(weights.T, indent)},\n"
-                                   f"{indent}{kotlin_matrix(bias[:, None], indent)}\n    )")
-    output = lambda name: "WeatherOutput." + camel_case(name, True)
-    with open(path, "w") as f:
-        f.write(f"""package com.kylecorry.trail_sense.tools.weather.domain.forecasting.model
-
-import com.kylecorry.sol.math.algebra.Matrix
-import com.kylecorry.sol.math.classifiers.NeuralNetwork
-
-// WHY: Generated by Trail-Sense-Earth-Model's generate-weather-model.py, do not edit by hand
-internal enum class WeatherOutput {{
-{",\n".join(f"    {camel_case(c, True)}" for c in CONDITIONS)}
-}}
-
-internal enum class WeatherForecast(val thresholds: SensitivityThresholds) {{
-{",\n".join(f"    {camel_case(name, True)}({kotlin_thresholds(thresholds, name)})" for name in FORECASTS)}
-}}
-
-internal object WeatherNetworkCoefficients {{
-    val stormAlertThresholds = {kotlin_thresholds(alert_thresholds)}
-
-    val softmaxGroups = listOf(
-{",\n".join("        listOf(" + ", ".join(output(c) for c in group) + ")" for group in SOFTMAX_GROUPS)}
-    )
-
-    val hiddenLayerSizes = listOf({", ".join(str(n) for n in hidden_layer_sizes)})
-
-    val features = listOf(
-{",\n".join(f'        "{n}"' for n in features)}
-    )
-
-    val layers = listOf(
-{",\n".join("    " + layer(w, b) for w, b in network.raw_layers())}
-    )
-}}
-""")
-
-
-def write_golden(path, network, X, options):
-    """A few inputs and the probabilities the network gives, so a test can check the exported network"""
-    rng = np.random.default_rng(options.seed)
-    sample = X[rng.choice(len(X), 5, replace=False)]
-    probability = network.predict(sample)
-    with open(path, "w", newline="") as f:
-        writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(options.features + CONDITIONS)
-        for features, outputs in zip(sample, probability):
-            writer.writerow([f"{v:.7g}" for v in features] + [f"{v:.7g}" for v in outputs])
-
-
-class ExportedNetwork:
-    """A network and thresholds read back from WeatherNetworkCoefficients.kt, which takes the raw features"""
-
-    def __init__(self, features, layers, thresholds, alert_thresholds):
-        self.features = features
-        self.layers = layers
-        self.thresholds = thresholds
-        self.alert_thresholds = alert_thresholds
-
-    def predict(self, X, dtype=np.float64):
-        """The probability of each of CONDITIONS for each row of raw features in the order of self.features"""
-        values = np.asarray(X, dtype)
-        for weights, bias in self.layers[:-1]:
-            values = np.maximum(values @ weights.astype(dtype) + bias.astype(dtype), 0)
-        weights, bias = self.layers[-1]
-        return activate(values @ weights.astype(dtype) + bias.astype(dtype))
-
-
-def read_kotlin(path):
-    text = open(path).read()
-    camel_to_forecast = {camel_case(name, True): name for name in FORECASTS}
-
-    def thresholds(source):
-        low, medium, high = (float(v) for v in re.findall(r"([-\d.eE]+)f", source))
-        return dict(low=low, medium=medium, high=high)
-
-    forecast_block = text[text.index("enum class WeatherForecast"):text.index("internal object")]
-    forecast_thresholds = {
-        camel_to_forecast[name]: thresholds(args)
-        for name, args in re.findall(r"^\s*(\w+)\(SensitivityThresholds\(([^)]*)\)\)", forecast_block, re.M)}
-    alert = thresholds(re.search(r"stormAlertThresholds = SensitivityThresholds\(([^)]*)\)", text).group(1))
-    features = re.findall(r'"(\w+)"', text[text.index("val features"):text.index("val layers")])
-    outputs = re.findall(r"^[ ]+(\w+),?$", text[text.index("enum class WeatherOutput"):text.index("enum class WeatherForecast")],
-                         re.M)
-    if outputs != [camel_case(c, True) for c in CONDITIONS]:
-        raise ValueError(f"{path} has outputs this code doesn't know: {outputs}")
-    layers = []
-    for chunk in text[text.index("val layers"):].split("NeuralNetwork.LayerWeights(")[1:]:
-        _, weights, bias = chunk.split("Matrix.create(")
-        matrix = lambda source: np.array([[float(v.strip().removesuffix("f")) for v in row.split(",")] for row in
-                                          re.findall(r"floatArrayOf\(([^)]*)\)", source)], np.float32)
-        layers.append((matrix(weights).T, matrix(bias)[:, 0]))
-    if len(forecast_thresholds) != len(FORECASTS):
-        raise ValueError(f"{path} is missing forecast thresholds")
-    return ExportedNetwork(features, layers, forecast_thresholds, alert)
+def use_outputs(names, groups):
+    """Points this module at a network with other outputs"""
+    global CONDITIONS, SOFTMAX_GROUPS, GROUP_COLUMNS, SIGMOID_COLUMNS
+    CONDITIONS = names
+    SOFTMAX_GROUPS = groups
+    GROUP_COLUMNS = [[names.index(c) for c in group] for group in groups]
+    SIGMOID_COLUMNS = [j for j in range(len(names)) if not any(j in g for g in GROUP_COLUMNS)]
