@@ -12,6 +12,7 @@ from scripts.weather.network import (
 )
 
 STORM_ALERT_BETA = 0.5
+STORM_ALERT_OUTPUT = "storm_next_3h"
 CASE_STATIONS = ["PVD", "BOS", "BDL", "ORH", "ALB", "PWM", "BUF", "ERI", "SYR", "GRR", "MKE", "CLE", "CYYZ", "RJSN",
                  "RJSS", "RJCC", "ENBR", "ENGM", "SLC", "DEN"]
 PROBE_CONDITIONS = ("precipitation_next_3h", "precipitation_next_12h", "overcast_next_3h", "clear_next_3h",
@@ -118,11 +119,11 @@ def forecast_shown(predicted, name):
 
 
 def storm_chance(probability):
-    return forecast_chance(probability, "storm_next_12h")
+    return forecast_chance(probability, STORM_ALERT_OUTPUT)
 
 
 def storm_happened(Y):
-    return Y[:, DERIVED.index("storm_next_12h")] > 0
+    return Y[:, DERIVED.index(STORM_ALERT_OUTPUT)] > 0
 
 
 def storm_alert_thresholds(probability, Y):

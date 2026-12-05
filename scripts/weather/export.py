@@ -23,19 +23,13 @@ import numpy as np
 
 from scripts.weather import evaluation, network as wn, outputs as wo
 from scripts.weather.calibration import KNOTS, apply_map
-from scripts.weather.fit import BUCKETS
+from scripts.weather.fit import GROUPS, STORM_WINDOW
 
 VERSION = 1
 BANDS = [name for name, _, _ in wo.LATITUDE_BANDS]
 SENSITIVE = ("wet", "wind", "thunder", "storm")
-NETWORKS = {
-    "precipitation": [(kind, bucket, 0) for kind in ("wet", "snow") for bucket in BUCKETS],
-    "wind": [("wind", bucket, b) for bucket in BUCKETS[:2] for b in (1, 2, 3)],
-    "cloud": [("cloud", bucket, b) for bucket in BUCKETS for b in (1, 2, 3)],
-    "thunder": [("thunder", bucket, 0) for bucket in ((0, 3), (3, 12))],
-    "storm": [("storm", bucket, 0) for bucket in ((0, 3), (3, 12))],
-}
-STORM_ALERT = ("storm", (0, 3), 0)
+NETWORKS = {name: GROUPS[name] for name in ("precipitation", "wind", "cloud", "thunder", "storm")}
+STORM_ALERT = ("storm", STORM_WINDOW, 0)
 
 
 def label_of(spec):

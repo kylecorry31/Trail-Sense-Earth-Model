@@ -13,11 +13,31 @@ BAND_OUTPUTS = ("wind", "cloud")
 MINIMUM_ROWS = 3000
 MINIMUM_EVENTS = 100
 MINIMUM_BAND_ROWS = 2000
+TAIL_KNOTS = 4
+TAIL_ROWS = 2000
+
+
+def knot_groups(order):
+    """The rows in order (lowest chance first) split into KNOTS groups: KNOTS - TAIL_KNOTS - 1 equal groups, then the
+    top equal share split into TAIL_KNOTS + 1 groups that shrink geometrically to TAIL_ROWS rows, so the rare high
+    chances get knots of their own instead of being flattened into the top group"""
+    rows = len(order)
+    equal_groups = KNOTS - TAIL_KNOTS
+    top = rows // equal_groups
+    if top < TAIL_KNOTS + 1:
+        return np.array_split(order, KNOTS)
+    smallest = min(TAIL_ROWS, top / (TAIL_KNOTS + 1))
+    above = top * (smallest / top) ** (np.arange(1, TAIL_KNOTS + 1) / TAIL_KNOTS)
+    edges = np.concatenate([np.linspace(0, rows - top, equal_groups), rows - above, [rows]]).round().astype(int)
+    if np.any(np.diff(edges) <= 0):
+        return np.array_split(order, KNOTS)
+    return np.split(order, edges[1:-1])
 
 
 def knot_map(chance, observed):
-    """(centers, rates): a non-decreasing map from a chance to the observed rate, through KNOTS equal-count groups"""
-    parts = np.array_split(np.argsort(chance), KNOTS)
+    """(centers, rates): a non-decreasing map from a chance to the observed rate, through the KNOTS groups of
+    knot_groups"""
+    parts = knot_groups(np.argsort(chance))
     centers = np.array([chance[p].mean() for p in parts])
     rates = pool_adjacent([observed[p].mean() for p in parts], [len(p) for p in parts])
     return centers, np.asarray(rates, float)

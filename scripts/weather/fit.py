@@ -6,13 +6,13 @@ import torch
 
 from scripts.weather import dataset, features as samples, network as wn, outputs as wo, torch_trainer
 
-BUCKETS = ((0, 3), (3, 12), (12, 24))
+STORM_WINDOW = (0, 3)
 GROUPS = {
-    "precipitation": [(kind, bucket, 0) for bucket in BUCKETS for kind in ("wet", "snow")],
-    "wind": [("wind", bucket, b) for bucket in BUCKETS[:2] for b in (1, 2, 3)],
-    "cloud": [("cloud", bucket, b) for bucket in BUCKETS for b in (1, 2, 3)],
-    "thunder": [("thunder", bucket, 0) for bucket in ((0, 3), (3, 12))],
-    "storm": [("storm", bucket, 0) for bucket in wo.STORM_BUCKETS],
+    "precipitation": [(kind, window, 0) for window in wo.WINDOWS for kind in ("wet", "snow")],
+    "wind": [("wind", window, 0) for window in wo.WINDOWS],
+    "cloud": [("cloud", window, b) for window in wo.WINDOWS for b in range(1, len(wo.EDGES["cloud"]) + 1)],
+    "thunder": [("thunder", window, 0) for window in wo.WINDOWS],
+    "storm": [("storm", STORM_WINDOW, 0)],
     "temperature": [(kind, (0, 24), b) for kind in ("tmax", "tmin") for b in range(1, len(wo.TEMPERATURE_EDGES) + 1)],
 }
 
@@ -40,7 +40,7 @@ def fit_fold_type(fold_by, base_options):
     options = dataclasses.replace(base_options, fold_by=fold_by)
     log(f"loading {fold_by} folds")
     rows, station_ids, X, X_train, source, fold = dataset.build(options)
-    targets, _, _ = dataset.row_targets(rows, options)
+    targets = dataset.row_targets(rows, options)
     histories = np.array([r["history"] for r in rows])
     skies = samples.observed_skies(rows)
     shown = samples.hide_skies(skies, np.random.default_rng(options.seed + 5), 1.0)

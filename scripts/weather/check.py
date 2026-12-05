@@ -5,8 +5,8 @@ history whose pressure is replaced by a made-up history:
 - falling pressure: pressure that changed at 0, -2, -4 and -7 hPa per 3 hours over the last 6 hours (steady before;
   the Met Office tendency bands) must not lower the mean chance of precipitation, wind or a storm as the fall gets
   faster, with and without a logged sky, and a 4 hPa fall must not lower it below steady for most samples
-- rising pressure (+2 hPa per 3 hours) must lower the chance of precipitation and a storm in 3 to 12 hours below steady
-  (it will improve) and must not lower the chance of wind (wind follows the size of the change; a fast rise comes behind
+- rising pressure (+2 hPa per 3 hours) must lower the chance of precipitation in 6 to 14 hours below steady (it will
+  improve) and must not lower the chance of wind (wind follows the size of the change; a fast rise comes behind
   a cold front with gusts and showers, so the next 3 hours are not checked)
 - pressure level: steady pressure at 998 hPa must not give a lower chance of precipitation or a storm than at 1028 hPa
 - logged sky: cumulonimbus must raise the chance of thunder and a storm over a clear sky, and nimbostratus the chance of
@@ -20,10 +20,10 @@ SAMPLES = 3000
 CHANGES = (2, 0, -2, -4, -7)
 CHANGE_HOURS = 6
 MOST = 0.8
-CHECKED = {"precipitation": [("wet", (0, 3), 0), ("wet", (3, 12), 0)],
-           "wind": [("wind", (0, 3), 1), ("wind", (3, 12), 1)],
-           "storm": [("storm", (0, 3), 0), ("storm", (3, 12), 0)],
-           "thunder": [("thunder", (0, 3), 0), ("thunder", (3, 12), 0)]}
+CHECKED = {"precipitation": [("wet", (0, 3), 0), ("wet", (6, 14), 0)],
+           "wind": [("wind", (0, 3), 0), ("wind", (6, 14), 0)],
+           "storm": [("storm", (0, 3), 0)],
+           "thunder": [("thunder", (0, 3), 0), ("thunder", (6, 14), 0)]}
 SKY_COLUMNS = [n for n in wn.BASE_FEATURES if n.startswith(tuple(f"{w}_" for w in wn.LOGGED_SKY_WINDOWS))]
 
 
