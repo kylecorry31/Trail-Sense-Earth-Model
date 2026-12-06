@@ -65,11 +65,13 @@ The tide model is generated using the EOT20 ocean tide model, which gives the am
 2. Load the amplitude and phase of each constituent as a phasor (x, y), so cells can be averaged. Invalid cells (land) are masked using Natural Earth, keeping the ocean around islands smaller than a pixel.
 3. Split the globe into cells using a quadtree. Cells start at 1 degree and are split in half, down to 0.25 degrees, wherever the tide varies more between neighbors. The split with the most to gain is made first until the cell budget is used (the budget sets the size of the model).
 4. Set each cell to the phasor average of the valid source cells it covers, so coastal cells are kept even when only some of their source cells have data.
-5. Order the cells along a Hilbert curve so neighboring cells are next to each other, and replace the values of a cell with a neighbor's wherever that changes the tide at the cell by less than 1%. Both make the model compress better.
-6. Convert back to an amplitude and phase. Amplitudes too large to store are removed from the images and listed separately (as constituent, row, column, and amplitude in cm). The rest are normalized to 0 to 1 by the max amplitude of each constituent.
-7. Stretch the amplitudes and phases to 8 bits and save them as lossless WEBPs with 3 constituents per file. Also save an index image which maps each pixel to its cell in those files.
+5. Order the cells along a Hilbert curve so neighboring cells are next to each other.
+6. Convert back to an amplitude and phase. Minor constituents (N2, 2N2, K2, T2, P1, J1, Q1) are stored as the ratio of their amplitude to a reference constituent (up to 4) and the difference of their phases. Then replace the values of a cell with a neighbor's wherever that changes the tide at the cell by less than 1%, which makes the model compress better.
+7. Amplitudes too large to store are removed from the images and listed separately (as constituent, row, column, and amplitude in cm). The square roots of the rest are normalized to 0 to 1 by the max of each constituent.
+8. Stretch the amplitudes and phases to 8 bits (6 bits for the long period constituents and S1) and save them as lossless WEBPs with 3 constituents per file. Also save an index image which maps each pixel to its cell in those files.
+9. Save the ratio of the M2 and K1 tides of each tide gauge to the model's (merging gauges within 5 km) as tide-corrections.tsgeo. The gauges are the NOAA harmonic stations and the TICON-4 gauges of Canada, Japan, and the Netherlands, where official tide predictions could verify them. TICON-4 gauges which made the model worse at an official prediction station, or which differ from the model by over 30 minutes with no official station to verify them, are skipped.
 
-To get the tide at a location, the app looks up the cell of the location in the index image, reads the amplitude and phase of each constituent for that cell (reversing the normalization), and sums the constituents at the time of interest.
+To get the tide at a location, the app looks up the cell of the location in the index image, reads the amplitude and phase of each constituent for that cell (reversing the normalization and the ratios), and corrects the semidiurnal and diurnal constituents by the ratios of the closest gauges, weighted by exp(-distance / 50 km) and faded out where the tide is under about 5 cm. Then it sums the constituents at the time of interest.
 
 The generate-tide-prediction-constants.py script fetches the lunitidal interval and harmonic constituents of a NOAA station, for testing the model.
 
@@ -241,6 +243,11 @@ WMM: https://www.ncei.noaa.gov/products/world-magnetic-model/wmm-coefficients
 https://creativecommons.org/licenses/by/4.0/
 
 Hart-Davis Michael, Piccioni Gaia, Dettmering Denise, Schwatke Christian, Passaro Marcello, Seitz Florian (2021). EOT20 - A global Empirical Ocean Tide model from multi-mission satellite altimetry. SEANOE. https://doi.org/10.17882/79489
+
+## TICON-4
+https://creativecommons.org/licenses/by/4.0/
+
+Michael Hart-Davis, Denise Dettmering, Florian Seitz (2025). TICON-4: TIdal CONstants based on GESLA-4 sea-level records. SEANOE. https://doi.org/10.17882/109129
 
 ## SIMBAD
 https://doi.org/10.1051/aas:2000332

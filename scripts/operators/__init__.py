@@ -19,6 +19,7 @@ from .label_indices import LabelIndices
 from .polar_to_cartesian import PolarToCartesian
 from .cartesian_to_polar import CartesianToPolar
 from .snap_to_neighbors import SnapToNeighbors
+from .relative_to_reference import RelativeToReference
 from .crop import Crop
 from .resize import Resize
 from .type import Type

@@ -1,5 +1,12 @@
-import requests
 import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import requests
+
+from scripts import progress
 
 def get_closest_station(latitude, longitude):
     url = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
@@ -89,3 +96,59 @@ def get_z0(station_id):
             mllw = datum["value"] * amplitude_to_meters
 
     return mtl - mllw
+
+harmonic_constants_path = "source/noaa/harmonic_constants.json"
+
+
+def download_harmonic_constants():
+    """Downloads the harmonic constants (metric, Greenwich phase lags) of every NOAA harmonic station once."""
+    if os.path.exists(harmonic_constants_path):
+        return
+    os.makedirs(os.path.dirname(harmonic_constants_path), exist_ok=True)
+    url = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json?type=harcon"
+    stations = requests.get(url).json()["stations"]
+    output = {}
+
+    def get(station):
+        url = (f"https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/{station['id']}/harcon.json"
+               "?units=metric")
+        for _ in range(3):
+            try:
+                return station, requests.get(url, timeout=30).json()
+            except (requests.RequestException, ValueError):
+                time.sleep(2)
+        return station, None
+
+    with progress.progress("Downloading NOAA harmonic constants", len(stations)) as pbar:
+        with ThreadPoolExecutor(4) as executor:
+            for station, data in executor.map(get, stations):
+                if data and data.get("HarmonicConstituents"):
+                    output[station["id"]] = {
+                        "lat": station["lat"],
+                        "lon": station["lng"],
+                        "constituents": {c["name"]: [c["amplitude"], c["phase_GMT"]] for c in data["HarmonicConstituents"]},
+                    }
+                pbar.update(1)
+    failed = len(stations) - len(output)
+    if failed > len(stations) / 100:
+        raise RuntimeError(f"Could not download the harmonic constants of {failed} stations, try again later")
+    with open(harmonic_constants_path, "w") as f:
+        json.dump(output, f)
+
+
+def load_harmonic_constants(constituents):
+    """
+    The NOAA harmonic stations, as (ids, latitudes, longitudes, {constituent: complex phasors in cm with Greenwich phase
+    lags}). A constituent a station has no value for is 0.
+    """
+    download_harmonic_constants()
+    with open(harmonic_constants_path) as f:
+        stations = json.load(f)
+    ids = list(stations)
+    latitudes = np.array([stations[i]["lat"] for i in ids], dtype=float)
+    longitudes = np.array([stations[i]["lon"] for i in ids], dtype=float)
+    phasors = {}
+    for c in constituents:
+        values = [stations[i]["constituents"].get(c, [0, 0]) for i in ids]
+        phasors[c] = np.array([a * 100 * np.exp(1j * np.radians(p)) for a, p in values], dtype=np.complex128)
+    return ids, latitudes, longitudes, phasors
