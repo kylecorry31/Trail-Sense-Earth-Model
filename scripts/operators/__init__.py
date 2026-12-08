@@ -24,7 +24,7 @@ from .crop import Crop
 from .resize import Resize
 from .type import Type
 from .normalize import Normalize
-from .replace_large_values import ReplaceLargeValues
+from .replace_from_nearest import ReplaceFromNearest
 from .bitwise_or import BitwiseOr
 from .tile import Tile
 from .group import Group
@@ -88,7 +88,7 @@ __all__ = [
     "Resize",
     "Type",
     "Normalize",
-    "ReplaceLargeValues",
+    "ReplaceFromNearest",
     "BitwiseOr",
     "Tile",
     "Group",

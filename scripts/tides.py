@@ -39,7 +39,7 @@ def nearest_label(labels, latitude, longitude, search_size=8):
     return None
 
 
-def decode_cells(amplitude_pixels, phase_pixels, maximums, levels, references, large_amplitudes):
+def decode_cells(amplitude_pixels, phase_pixels, maximums, levels, references):
     """
     The complex phasor (cm) of each constituent of each cell, as the app decodes the images.
 
@@ -47,7 +47,6 @@ def decode_cells(amplitude_pixels, phase_pixels, maximums, levels, references, l
     maximums: per constituent, the amplitude (or ratio) that the top level is
     levels: per constituent, the top level
     references: the index of each relative constituent to the index of its reference
-    large_amplitudes: (constituent index, cell index, amplitude) that replace the stored amplitude
     """
     count = len(amplitude_pixels)
     cells = [None] * count
@@ -55,8 +54,6 @@ def decode_cells(amplitude_pixels, phase_pixels, maximums, levels, references, l
         amplitude = (np.asarray(amplitude_pixels[i], np.float64) / levels[i]) ** 2 * maximums[i]
         phase = np.asarray(phase_pixels[i], np.float64) / levels[i] * 360 - 180
         cells[i] = (amplitude, phase)
-    for constituent, cell, amplitude in large_amplitudes:
-        cells[constituent][0][cell] = amplitude
     phasors = [None] * count
     for i in range(count):
         if i not in references:
@@ -74,31 +71,15 @@ def to_unit_vectors(latitudes, longitudes):
     )
 
 
-def merge_nearby(latitudes, longitudes, values, distance_km):
-    """
-    Merges points closer than distance_km into their mean location and the mean of their values (complex, per array).
-    Returns the latitudes, longitudes, and values of the merged points.
-    """
+def without_nearby(latitudes, longitudes, distance_km):
+    """The indices of the points to keep so none are within distance_km of each other, preferring the first ones."""
     vectors = to_unit_vectors(latitudes, longitudes)
     tree = cKDTree(vectors)
     chord = 2 * np.sin(distance_km / 2 / EARTH_RADIUS_KM)
     taken = np.zeros(len(vectors), bool)
-    groups = []
+    kept = []
     for i in range(len(vectors)):
-        if taken[i]:
-            continue
-        group = [j for j in tree.query_ball_point(vectors[i], chord) if not taken[j]]
-        taken[group] = True
-        groups.append(group)
-    centers = np.array([vectors[g].mean(0) for g in groups])
-    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
-    merged = [np.array([v[g].mean() for g in groups]) for v in values]
-    return np.degrees(np.arcsin(centers[:, 2])), np.degrees(np.arctan2(centers[:, 1], centers[:, 0])), merged
-
-
-def distance_km(latitudes, longitudes, other_latitudes, other_longitudes):
-    """The distance from each point to the closest of the other points."""
-    chord, _ = cKDTree(to_unit_vectors(other_latitudes, other_longitudes)).query(
-        to_unit_vectors(latitudes, longitudes)
-    )
-    return 2 * EARTH_RADIUS_KM * np.arcsin(np.minimum(chord / 2, 1))
+        if not taken[i]:
+            taken[tree.query_ball_point(vectors[i], chord)] = True
+            kept.append(i)
+    return np.array(kept)

@@ -21,15 +21,16 @@ def download():
         pbar.update(1)
 
 
-def load(constituents, countries, ignored_gauges=(), types=("Coastal", "River")):
+def load(constituents, ignored_gauges=()):
     """
-    The TICON-4 tide gauges of the given countries (ISO 3166 alpha-3), as (names, latitudes, longitudes,
-    {constituent: complex phasors in cm with Greenwich phase lags}). A constituent a gauge has no value for is 0.
+    The TICON-4 coastal tide gauges without any quality issues, with the longest records first, as (names, countries
+    (ISO 3166 alpha-3), latitudes, longitudes, {constituent: complex phasors in cm with Greenwich phase lags}). A
+    constituent a gauge has no value for is 0.
     """
     data = pd.read_csv(path)
     data = data[
-        data["country"].isin(countries)
-        & data["type"].isin(types)
+        (data["type"] == "Coastal")
+        & (data["record_quality"] == "No obvious issues")
         & ~data["tide_gauge_name"].isin(ignored_gauges)
         & data["con"].isin(constituents)
     ]
@@ -38,13 +39,14 @@ def load(constituents, countries, ignored_gauges=(), types=("Coastal", "River"))
         real=data["amp"] * np.cos(np.radians(data["pha"])),
         imag=data["amp"] * np.sin(np.radians(data["pha"])),
     )
-    real = data.pivot_table(index=["tide_gauge_name", "lat", "lon"], columns="con", values="real", fill_value=0)
-    imag = data.pivot_table(index=["tide_gauge_name", "lat", "lon"], columns="con", values="imag", fill_value=0)
-    names = real.index.get_level_values(0).to_numpy()
-    latitudes = real.index.get_level_values(1).to_numpy(dtype=float)
-    longitudes = real.index.get_level_values(2).to_numpy(dtype=float)
+    key = ["tide_gauge_name", "country", "lat", "lon"]
+    years = data.groupby(key)["years_of_obs"].max()
+    order = years.sort_values(ascending=False, kind="stable").index
+    real = data.pivot_table(index=key, columns="con", values="real", fill_value=0).reindex(order)
+    imag = data.pivot_table(index=key, columns="con", values="imag", fill_value=0).reindex(order)
+    names, countries, latitudes, longitudes = (order.get_level_values(i).to_numpy() for i in range(4))
     phasors = {
         c: (real[c].to_numpy() + 1j * imag[c].to_numpy()) if c in real else np.zeros(len(names), np.complex128)
         for c in constituents
     }
-    return names, latitudes, longitudes, phasors
+    return names, countries, latitudes.astype(float), longitudes.astype(float), phasors
