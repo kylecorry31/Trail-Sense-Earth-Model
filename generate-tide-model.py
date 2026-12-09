@@ -1,9 +1,10 @@
-import glob
 import os
 
+import numpy as np
+from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
-from scripts import eot20, natural_earth, noaa, ticon, tide_gauges, tides
+from scripts import eot20, natural_earth, noaa, ticon, tide_gauges, tide_points, tides
 from scripts.geo_points import Field, GeoPointFormat
 from scripts.operators import (
     process,
@@ -13,47 +14,41 @@ from scripts.operators import (
     ReplaceInvalid,
     RemoveOceans,
     PolarToCartesian,
-    CartesianToPolar,
-    Quadtree,
-    HilbertOrder,
-    CondenseLabels,
-    SnapToNeighbors,
-    RelativeToReference,
     ReplaceFromNearest,
-    Sqrt,
-    LabelIndices,
-    SplitProcessing,
-    Normalize,
-    Replace,
-    Stretch,
     Type,
-    Save,
 )
-import numpy as np
 
 # INPUT
-# The number of cells in the model, which sets its size (about 19 bytes per cell in total)
-cell_budget = 22000
-# Cells start at the base size and are split in half down to the min size where the tide varies more between neighbors
-base_degrees = 1.0
-min_degrees = 0.25
+# The size of the model file
+model_budget_bytes = 200_000
+# EOT20 points are only stored where the closest gauge is farther than this (km)
+gauge_coverage_km = 50.0
+# EOT20 points closer than this are the same point (km)
+eot20_spacing_km = 5.0
+# EOT20 points farther than this from land (in 0.125 degree pixels) are not stored, since the app is used on land
+max_distance_to_land_pixels = 2.0
+# A gauge is dropped if the other gauges predict the times of its tides to within this many hours on average, and one is
+# within the gauge coverage distance
+gauge_max_error_hours = 0.1
+# The app interpolates the tide at a location from this many of the closest points within the search distance (km),
+# weighted by 1 / distance^distance_power
+neighbors = 4
+distance_power = 3
+search_km = 200
 
 ######## Program, don't modify ########
-constituents = [
-    "J1",
-    "K1",
-    "K2",
-    "M2",
-    "M4",
-    "MF",
-    "MM",
-    "N2",
-    "O1",
-    "Q1",
-    "S2",
-    "SA",
-    "SSA",
-]
+# The EOT20 constituents that the model has for every point
+eot20_constituents = ["J1", "K1", "K2", "M2", "M4", "MF", "MM", "N2", "O1", "Q1", "S2", "SA", "SSA"]
+# Constituents only gauges have (shallow water ones the EOT20 grid does not have)
+gauge_only_constituents = ["MS4", "MN4", "M6", "MK3"]
+stored = ["M2", "S2", "N2", "K2", "K1", "O1", "Q1", "J1", "M4"] + gauge_only_constituents + ["MF", "MM", "SA", "SSA"]
+# Constituents stored as their ratio to a larger constituent of the same kind, which varies less between points
+references = {"N2": "M2", "K2": "S2", "J1": "K1", "Q1": "O1"}
+# The largest ratio of a constituent to its reference
+max_ratio = 4.0
+# Constituents that barely change the time of a tide are stored with fewer levels
+low_precision = ["MF", "MM", "SA", "SSA"]
+low_precision_levels = 63
 
 invalid_value = 100000
 # EOT20's fit fails at some pixels in rivers and estuaries (e.g. the St. Lawrence and Amazon), where it has tides of
@@ -61,21 +56,6 @@ invalid_value = 100000
 max_solar_amplitude = 20
 # The constituents that are still usable at those pixels, the rest are taken from the closest pixel that did not fail
 constituents_unaffected_by_failures = ["M2", "M4", "N2", "O1"]
-# The smallest phasor magnitude (cm) to measure the change in tide between cells against
-error_floor = 10
-# Tide values are replaced by a neighbor's when it changes the tide at that cell by less than this fraction, which makes
-# the model compress better (higher values compress better but are less accurate)
-snap_tolerance = 0.01
-# The width of the images that hold the cells (this needs to be less than 255)
-final_width = 128
-# Constituents stored as their ratio to a larger constituent of the same kind, which varies less between cells, so it
-# is more precise and compresses better
-references = {"N2": "M2", "K2": "S2", "J1": "K1", "Q1": "O1"}
-# The largest ratio of a constituent to its reference
-max_ratio = 4.0
-# Constituents that barely change the time of a tide are stored with fewer levels
-low_precision = ["MF", "MM", "SA", "SSA"]
-low_precision_levels = 63
 # TICON-4 gauges to skip: within 5 km of an official prediction station (June 2025, checked in Canada, Japan, and the
 # Netherlands), the model corrected by the gauge was over 5 minutes worse than the model alone, or the gauge differs
 # from the model by over 30 minutes and has no official station to verify it. Hong Kong's gauges are about an hour off
@@ -120,39 +100,15 @@ ignored_ticon_gauges = [
     "zierikzee-zierze-nld-rws_hist", "zuidland-zuidld-nld-rws_hist", "zuidoord-zuidod-nld-rws_hist",
     "hong_kong-329-hkg-uhslc_fd", "hong_kong-329a-hkg-uhslc_rq", "hong_kong-329b-hkg-uhslc_rq",
 ]
-# The size of all of the tide files, which as many gauges as fit are stored to use
-model_budget_bytes = 300_000
 # TICON-4 gauges with an M2 plus K1 amplitude (cm) below this are not used, since the times of tides this small are
 # mostly noise
 min_ticon_tide_cm = 10.0
 # Gauges closer than this are the same gauge
 duplicate_gauge_km = 1.0
-# How much more an improvement at a US gauge counts when choosing which gauges to store, since most users are there
-us_weight = 2.0
-# Gauges closer than this share the weight of one when choosing, so crowded harbors don't crowd out other coasts
-crowded_gauge_km = 10.0
-# The smallest M2 plus K1 amplitude (cm) at which the time of the tide fully counts when choosing
-meaningful_tide_cm = 20.0
-# The constituents that are stored as the ratio of the gauge's tide to the model's
-corrected_constituents = ["M2", "K1", "S2", "N2", "O1", "K2"]
-# The shallow water constituents, which the model has poorly or not at all, are stored as the gauge's own tide relative
-# to its M2 amplitude and to the phase of the constituents that combine to make them (their M2 and K1 multiples)
-overtides = {"M4": (2, 0), "MS4": (2, 0), "MN4": (2, 0), "M6": (3, 0), "MK3": (1, 1)}
-# The largest ratio of an overtide's amplitude to the gauge's M2
-max_overtide = 0.5
-# The number of steps each stored gauge value is rounded to (even, so a ratio of 1 and a phase of 0 are exact)
-correction_levels = 64
-# The largest ratio of a gauge's tide to the model's
-max_correction = 4.0
-# The app applies the corrections of this many of the closest gauges, weighted by 1 / distance^2 and scaled by
-# exp(-(distance to the closest / taper)^2)
-correction_neighbors = 4
-# The app looks this many tapers away for gauges (SEARCH_TAPERS in TideGaugeCorrections.kt)
-correction_search_tapers = 2
-correction_taper_km = 80
 
 natural_earth.download()
 eot20.download()
+ticon.download()
 
 
 def load_grid(constituent, invalid):
@@ -167,11 +123,19 @@ def load_grid(constituent, invalid):
     return images
 
 
-failed = (load_grid("S1", 0)[0] > max_solar_amplitude) | (load_grid("T2", 0)[0] > max_solar_amplitude)
+def pixels_near_land():
+    """The pixel indices (rows, columns) of ocean pixels within max_distance_to_land_pixels of land."""
+    amplitude = eot20.load("M2")[0]
+    ocean = np.asarray(~np.ma.getmaskarray(amplitude))[1:, :-1]
+    ocean = np.roll(ocean, ocean.shape[1] // 2, axis=1)[::-1]
+    return distance_transform_edt(ocean)
 
-# Load the amplitude and phase of each constituent as a phasor (x, y), so cells can be averaged
-phasors = []
-for constituent in constituents:
+
+failed = (load_grid("S1", 0)[0] > max_solar_amplitude) | (load_grid("T2", 0)[0] > max_solar_amplitude)
+distance_to_land = pixels_near_land()
+
+eot20_grids = {}
+for constituent in eot20_constituents:
     replace_failures = [ReplaceFromNearest(failed, invalid_value)]
     images, _ = process(
         load_grid(constituent, invalid_value),
@@ -181,178 +145,102 @@ for constituent in constituents:
         *([] if constituent in constituents_unaffected_by_failures else replace_failures),
         Type(np.float32),
     )
-    phasors.extend(images)
+    eot20_grids[constituent] = images
+valid = eot20_grids["M2"][0] != invalid_value
+rows, columns = np.nonzero(valid & (distance_to_land <= max_distance_to_land_pixels))
+degrees_per_pixel = 360 / valid.shape[1]
+eot20_latitudes = 90 - (rows + 0.5) * degrees_per_pixel
+eot20_longitudes = -180 + (columns + 0.5) * degrees_per_pixel
+eot20_phasors = {
+    c: eot20_grids[c][0][rows, columns].astype(np.complex128) + 1j * eot20_grids[c][1][rows, columns]
+    for c in eot20_constituents
+}
+del eot20_grids
 
-# Cells are base_degrees where the tide varies slowly and are split in half, down to min_degrees, where it varies more.
-# The cells are ordered along a curve so neighboring cells are next to each other, which helps the model compress.
-degrees_per_pixel = 360 / phasors[0].shape[1]
-labels, _ = process(
-    phasors,
-    Quadtree(
-        round(base_degrees / degrees_per_pixel),
-        round(min_degrees / degrees_per_pixel),
-        cell_budget,
-        invalid_value,
-        reference_floor=error_floor,
-    ),
-    HilbertOrder(),
-    show_progress=True,
-)
-
-# Set each cell to the average of the source cells it covers
-reference_indices = {constituents.index(c): constituents.index(r) for c, r in references.items()}
-cells, _ = process(
-    phasors,
-    CondenseLabels(labels[0], final_width, invalid_value),
-    CartesianToPolar(invalid_value),
-    RelativeToReference(reference_indices, max_ratio, invalid_value),
-    SnapToNeighbors(snap_tolerance, invalid_value, reference_indices),
-)
-del phasors
-amplitudes = cells[0::2]
-phases = cells[1::2]
-levels = [low_precision_levels if c in low_precision else 255 for c in constituents]
-
-# Maps each pixel to its cell
-process(
-    labels,
-    LabelIndices(final_width),
-    Save("output/tides/tide-indices-{range}.webp", group=2),
-)
-
-# Amplitudes are stored as the square root of the amplitude divided by the max amplitude of each constituent (stored
-# in the app), which keeps more precision for small tides
-amplitudes, amplitude_results = process(
-    amplitudes,
-    Replace(invalid_value),
-    Sqrt(),
-    SplitProcessing(Normalize(0.0, invalid_value=None)),
-)
-amplitudes = [process([a], Stretch(a=level, b=0))[0][0] for a, level in zip(amplitudes, levels)]
-process(amplitudes, Save("output/tides/tide-amplitudes-{range}.webp", group=3))
-
-phases, _ = process(phases, Normalize(-180.0, 180.0, invalid_value), Replace(invalid_value))
-phases = [process([p], Stretch(a=level, b=0))[0][0] for p, level in zip(phases, levels)]
-process(phases, Save("output/tides/tide-phases-{range}.webp", group=3))
-
-max_amplitudes = [
-    float(data[0]["maximum"]) ** 2 for data in amplitude_results.of(SplitProcessing)["data"]
-]
-
-######## Gauge corrections ########
-# How the tides that tide gauges measure differ from the ones the model has at each gauge, which the app applies near
-# the gauges. Global models are least accurate in bays and estuaries, where most gauges are.
+######## Gauges ########
 # NOAA's stations are first, so they are kept over TICON gauges at the same place
 _, noaa_latitudes, noaa_longitudes, noaa_phasors = noaa.load_harmonic_constants(tide_gauges.CONSTITUENTS)
-ticon.download()
-_, ticon_countries, ticon_latitudes, ticon_longitudes, ticon_phasors = ticon.load(
-    tide_gauges.CONSTITUENTS, ignored_ticon_gauges
-)
+_, _, ticon_latitudes, ticon_longitudes, ticon_phasors = ticon.load(tide_gauges.CONSTITUENTS, ignored_ticon_gauges)
 has_tide = np.abs(ticon_phasors["M2"]) + np.abs(ticon_phasors["K1"]) >= min_ticon_tide_cm
-ticon_countries, ticon_latitudes, ticon_longitudes = (
-    ticon_countries[has_tide], ticon_latitudes[has_tide], ticon_longitudes[has_tide]
-)
-ticon_phasors = {c: p[has_tide] for c, p in ticon_phasors.items()}
-gauge_latitudes = np.concatenate([noaa_latitudes, ticon_latitudes])
-gauge_longitudes = np.concatenate([noaa_longitudes, ticon_longitudes])
-is_us = np.concatenate([np.ones(len(noaa_latitudes), bool), ticon_countries == "USA"])
-gauge_phasors = {c: np.concatenate([noaa_phasors[c], ticon_phasors[c]]) for c in tide_gauges.CONSTITUENTS}
-
-model = tides.decode_cells(
-    [a.ravel() for a in amplitudes],
-    [p.ravel() for p in phases],
-    max_amplitudes,
-    levels,
-    reference_indices,
-)
-
-
-def correction_ratio(measured, modeled):
-    ratio = measured / modeled if abs(modeled) > 1e-6 and abs(measured) > 0 else 1
-    return np.clip(abs(ratio), 1 / max_correction, max_correction) * np.exp(1j * np.angle(ratio))
-
-
-def relative_overtide(i, constituent):
-    m2, k1 = gauge_phasors["M2"][i], gauge_phasors["K1"][i]
-    m2_multiple, k1_multiple = overtides[constituent]
-    amplitude = min(abs(gauge_phasors[constituent][i]) / abs(m2), max_overtide)
-    phase = np.angle(gauge_phasors[constituent][i]) - m2_multiple * np.angle(m2) - k1_multiple * np.angle(k1)
-    return amplitude * np.exp(1j * phase)
-
-
-usable = [i for i in range(len(gauge_latitudes)) if abs(gauge_phasors["M2"][i]) > 0]
-gauge_labels = {i: tides.nearest_label(labels[0], gauge_latitudes[i], gauge_longitudes[i]) for i in usable}
-usable = np.array([i for i in usable if gauge_labels[i] is not None])
-usable = usable[tides.without_nearby(gauge_latitudes[usable], gauge_longitudes[usable], duplicate_gauge_km)]
-
-latitudes, longitudes, is_us = gauge_latitudes[usable], gauge_longitudes[usable], is_us[usable]
-measured = np.stack([gauge_phasors[c][usable] for c in tide_gauges.CONSTITUENTS], 1)
-modeled = np.zeros_like(measured)
-for column, c in enumerate(constituents):
-    modeled[:, tide_gauges.CONSTITUENTS.index(c)] = model[[gauge_labels[i] - 1 for i in usable], column]
-gauge_values = {
-    c: np.array([correction_ratio(gauge_phasors[c][i], model[gauge_labels[i] - 1, constituents.index(c)]) for i in usable])
-    for c in corrected_constituents
+gauge_latitudes = np.concatenate([noaa_latitudes, ticon_latitudes[has_tide]])
+gauge_longitudes = np.concatenate([noaa_longitudes, ticon_longitudes[has_tide]])
+gauge_phasors = {
+    c: np.concatenate([noaa_phasors[c], ticon_phasors[c][has_tide]]) for c in tide_gauges.CONSTITUENTS
 }
-gauge_values.update({c: np.array([relative_overtide(i, c) for i in usable]) for c in overtides})
+usable = np.nonzero(np.abs(gauge_phasors["M2"]) > 0)[0]
+usable = usable[tides.without_nearby(gauge_latitudes[usable], gauge_longitudes[usable], duplicate_gauge_km)]
+gauge_latitudes, gauge_longitudes = gauge_latitudes[usable], gauge_longitudes[usable]
+gauge_phasors = {c: p[usable] for c, p in gauge_phasors.items()}
 
-crowd = cKDTree(tides.to_unit_vectors(latitudes, longitudes))
-crowd_chord = 2 * np.sin(crowded_gauge_km / 2 / tides.EARTH_RADIUS_KM)
-neighbor_counts = crowd.query_ball_point(tides.to_unit_vectors(latitudes, longitudes), crowd_chord, return_length=True)
-tide_size = np.abs(measured[:, tide_gauges.CONSTITUENTS.index("M2")]) + np.abs(
-    measured[:, tide_gauges.CONSTITUENTS.index("K1")]
+
+def stack(phasors_by_constituent, count):
+    return np.stack(
+        [phasors_by_constituent.get(c, np.zeros(count, np.complex128)) for c in stored], 1
+    )
+
+
+gauge_stored = stack(gauge_phasors, len(gauge_latitudes))
+error_columns = [stored.index(c) for c in tide_points.ERROR_CONSTITUENTS]
+
+kept = tide_points.drop_redundant_gauges(
+    gauge_latitudes, gauge_longitudes, gauge_stored, stored, gauge_max_error_hours, gauge_coverage_km, neighbors, distance_power
 )
-point_weights = np.where(is_us, us_weight, 1.0) * np.clip(tide_size / meaningful_tide_cm, 0.2, 1) / neighbor_counts
+gauge_latitudes, gauge_longitudes, gauge_stored = gauge_latitudes[kept], gauge_longitudes[kept], gauge_stored[kept]
 
-order = tide_gauges.rank(
-    latitudes,
-    longitudes,
-    measured,
-    tide_gauges.Corrector(
-        modeled,
-        {c: gauge_values[c] for c in corrected_constituents},
-        {c: gauge_values[c] for c in overtides},
-        overtides,
-        correction_taper_km,
-    ),
-    point_weights,
-    correction_neighbors,
-    correction_search_tapers * correction_taper_km,
-    always_kept=len(usable) // 2,
+######## EOT20 points between the gauges ########
+gauge_tree = cKDTree(tides.to_unit_vectors(gauge_latitudes, gauge_longitudes))
+distance_to_gauge, _ = tide_points.distances_km(gauge_tree, eot20_latitudes, eot20_longitudes, 1)
+candidates = np.nonzero(distance_to_gauge > gauge_coverage_km)[0]
+candidates = candidates[
+    tides.without_nearby(eot20_latitudes[candidates], eot20_longitudes[candidates], eot20_spacing_km)
+]
+eot20_stored = stack({c: p[candidates] for c, p in eot20_phasors.items()}, len(candidates))
+
+latitudes = np.concatenate([gauge_latitudes, eot20_latitudes[candidates]])
+longitudes = np.concatenate([gauge_longitudes, eot20_longitudes[candidates]])
+phasors = np.concatenate([gauge_stored, eot20_stored])
+gauge_count = len(gauge_latitudes)
+order = tide_points.rank_by_predictability(
+    latitudes, longitudes, phasors, error_columns, neighbors, distance_power, protected=gauge_count
 )
+latitudes, longitudes, phasors = latitudes[order], longitudes[order], phasors[order]
 
-log_ratio = np.log(max_correction)
+######## Encode ########
+maximums = {}
 fields = []
-field_values = {}
-for c in corrected_constituents + list(overtides):
+values = {}
+for i, c in enumerate(stored):
     name = c.lower()
-    if c in overtides:
-        # The square root keeps more precision for small overtides
-        amplitude = Field(f"{name}_root_amplitude", bytes=1, step=np.sqrt(max_overtide) / correction_levels)
-        field_values[amplitude.name] = np.sqrt(np.abs(gauge_values[c]))
+    phasor = phasors[:, i]
+    levels = low_precision_levels if c in low_precision else 255
+    if c in references:
+        reference = phasors[:, stored.index(references[c])]
+        has_reference = np.abs(reference) > 0
+        ratio = np.where(has_reference, phasor / np.where(has_reference, reference, 1), 0)
+        amplitude, maximums[c] = np.minimum(np.abs(ratio), max_ratio), max_ratio
+        angle = np.angle(ratio)
     else:
-        amplitude = Field(
-            f"{name}_log_amplitude", bytes=1, step=2 * log_ratio / correction_levels, offset=-log_ratio
-        )
-        field_values[amplitude.name] = np.log(np.abs(gauge_values[c]))
-    phase = Field(f"{name}_phase", bytes=1, step=360 / correction_levels, offset=-180)
-    field_values[phase.name] = np.degrees(np.angle(gauge_values[c]))
-    fields += [amplitude, phase]
+        amplitude, angle = np.abs(phasor), np.angle(phasor)
+        maximums[c] = float(amplitude.max())
+    fields.append(Field(f"{name}_amplitude", bytes=1, step=1 / levels))
+    values[f"{name}_amplitude"] = np.sqrt(amplitude / maximums[c])
+    fields.append(Field(f"{name}_phase", bytes=1, step=360 / (levels + 1), offset=-180))
+    values[f"{name}_phase"] = np.degrees(angle)
 
-correction_format = GeoPointFormat(
+model_format = GeoPointFormat(
     cell_degrees=5,
     decimals=2,
     fields=tuple(fields),
-    properties={"type": "tide_corrections", "taper_km": correction_taper_km, "neighbors": correction_neighbors},
+    properties={"type": "tide_model", "neighbors": neighbors, "distance_power": distance_power, "search_km": search_km},
 )
-model_bytes = sum(os.path.getsize(path) for path in glob.glob("output/tides/*.webp"))
-data, gauge_count = correction_format.fit(
-    latitudes[order],
-    longitudes[order],
-    {name: values[order] for name, values in field_values.items()},
-    model_budget_bytes - model_bytes,
+data, point_count = model_format.fit(
+    latitudes, longitudes, values, model_budget_bytes
 )
-with open("output/tides/tide-corrections.tsgeo", "wb") as f:
+os.makedirs("output/tides", exist_ok=True)
+for old in os.listdir("output/tides"):
+    if old.startswith("tide-") and old != "tide-model.tsgeo":
+        os.remove(f"output/tides/{old}")
+with open("output/tides/tide-model.tsgeo", "wb") as f:
     f.write(data)
 
 
@@ -361,11 +249,14 @@ def kotlin_name(constituent):
 
 
 print()
-print(f"Gauge corrections: {gauge_count} of {len(order)} ({len(data)} bytes, {model_bytes + len(data)} in total)")
+print(
+    f"Tide model: {point_count} points ({gauge_count} gauges, {point_count - gauge_count} EOT20 points) in "
+    f"{len(data)} bytes"
+)
 print()
 print("    private val storedConstituents = listOf(")
-for c, maximum, level in zip(constituents, max_amplitudes, levels):
+for c in stored:
     reference = f", reference = {kotlin_name(references[c])}" if c in references else ""
-    levels_text = f", levels = {level}" if level != 255 else ""
-    print(f"        StoredConstituent({kotlin_name(c)}, {maximum}{levels_text}{reference}),")
+    levels_text = f", levels = {low_precision_levels}" if c in low_precision else ""
+    print(f"        StoredConstituent({kotlin_name(c)}, {maximums[c]}{levels_text}{reference}),")
 print("    )")
