@@ -118,7 +118,8 @@ it without reading anything. A cell inside a block's range may still have no poi
 
 ## Blocks
 
-Each block is compressed with raw deflate (RFC 1951, no zlib or gzip header). Decompressed, it is:
+Each block is compressed with raw deflate (RFC 1951, no zlib or gzip header). Any deflate encoder works; the generator uses
+Zopfli, which takes longer to write but makes smaller blocks that read the same way. Decompressed, it is:
 
 1. `cell_count` (varint): the number of cells with points in the block
 2. `cell_count` varints: the gap before each cell, `cell - previous_cell - 1`, where the previous cell of the first one

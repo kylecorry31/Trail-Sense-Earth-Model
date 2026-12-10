@@ -5,6 +5,7 @@ example the summits of a DEM or cell towers). See docs/geo-point-file-format.md 
 
 import json
 import struct
+import subprocess
 import zlib
 from dataclasses import dataclass, field
 
@@ -75,10 +76,10 @@ class GeoPointFormat:
         """The number of positions along each axis of a cell."""
         return self.cell_degrees * self.steps_per_degree
 
-    def pack(self, latitudes, longitudes, values=None):
+    def pack(self, latitudes, longitudes, values=None, zopfli=True):
         """
         The contents of a file of the points. Values is a dict of field name to an array of values, which are rounded to
-        the step of the field and limited to what fits.
+        the step of the field and limited to what fits. Zopfli makes smaller blocks than zlib, but is much slower.
         """
         values = values or {}
         latitudes = np.asarray(latitudes, dtype=np.float64)
@@ -111,6 +112,7 @@ class GeoPointFormat:
             cell_ranges.append((int(cell_ids[i]), int(cell_ids[j - 1])))
             blocks.append(
                 self._pack_block(
+                    zopfli,
                     cell_ids[i:j],
                     counts[i:j],
                     firsts[i:j] - start,
@@ -151,7 +153,7 @@ class GeoPointFormat:
         """The bits per axis of a position within a cell."""
         return int(self.steps - 1).bit_length()
 
-    def _pack_block(self, cell_ids, counts, firsts, codes, stored):
+    def _pack_block(self, zopfli, cell_ids, counts, firsts, codes, stored):
         starts_cell = np.zeros(len(codes), dtype=bool)
         starts_cell[firsts] = True
         code_deltas = np.where(starts_cell, codes, codes - np.r_[0, codes[:-1]])
@@ -162,29 +164,38 @@ class GeoPointFormat:
                 s = (s - np.r_[np.uint64(0), s[:-1]]) & np.uint64((1 << (8 * f.bytes)) - 1)
             # By byte (the first byte of every point, then the second, ...), since each compresses better on its own
             parts.append(s.astype("<u8").view(np.uint8).reshape(-1, 8)[:, : f.bytes].T.tobytes())
-        compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
-        return compressor.compress(b"".join(parts)) + compressor.flush()
+        return _deflate(b"".join(parts), zopfli)
 
     def fit(self, latitudes, longitudes, values, budget_bytes):
         """
         The contents of a file of as many of the points as fit in the budget, taken in order (so the most important
-        should be first), and how many that is.
+        should be first), and how many that is. The budget is measured with zlib, which keeps the search fast, and the
+        file is then written with Zopfli, so it comes out smaller than the budget.
         """
-        def pack_first(n):
-            return self.pack(latitudes[:n], longitudes[:n], {name: v[:n] for name, v in values.items()})
+        def pack_first(n, zopfli=False):
+            return self.pack(latitudes[:n], longitudes[:n], {name: v[:n] for name, v in values.items()}, zopfli)
 
-        best = pack_first(0)
-        if len(best) > budget_bytes:
+        if len(pack_first(0)) > budget_bytes:
             raise ValueError("The budget is too small for an empty file")
         low, high = 0, len(latitudes)
         while low < high:
             middle = (low + high + 1) // 2
             data = pack_first(middle)
             if len(data) <= budget_bytes:
-                low, best = middle, data
+                low = middle
             else:
                 high = middle - 1
-        return best, low
+        return pack_first(low, zopfli=True), low
+
+
+def _deflate(data, zopfli):
+    """Raw deflate of data, by Zopfli (through pigz, which any inflater reads) or by zlib."""
+    if not zopfli:
+        compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
+        return compressor.compress(data) + compressor.flush()
+    # pigz -11 is Zopfli. -z writes a zlib stream: a 2 byte header, the raw deflate, and a 4 byte checksum.
+    stream = subprocess.run(["pigz", "-11", "-z", "-c"], input=data, capture_output=True, check=True).stdout
+    return stream[2:-4]
 
 
 def read(data):

@@ -95,6 +95,22 @@ def test_stores_pixel_centers_exactly():
     assert sorted(zip(read_latitudes, read_longitudes)) == sorted(zip(latitudes, longitudes))
 
 
+def test_zopfli_and_zlib_files_hold_the_same_points():
+    rng = np.random.default_rng(4)
+    latitudes, longitudes, values = rng.uniform(-60, 60, 3000), rng.uniform(-180, 180, 3000), rng.integers(0, 256, 3000)
+    file_format = GeoPointFormat(fields=(Field("value", bytes=1, delta=True),), block_points=500)
+
+    zopfli = file_format.pack(latitudes, longitudes, {"value": values})
+    deflated = file_format.pack(latitudes, longitudes, {"value": values}, zopfli=False)
+
+    _, zopfli_latitudes, zopfli_longitudes, zopfli_values = geo_points.read(zopfli)
+    _, zlib_latitudes, zlib_longitudes, zlib_values = geo_points.read(deflated)
+    assert len(zopfli) < len(deflated)
+    np.testing.assert_array_equal(zopfli_latitudes, zlib_latitudes)
+    np.testing.assert_array_equal(zopfli_longitudes, zlib_longitudes)
+    np.testing.assert_array_equal(zopfli_values["value"], zlib_values["value"])
+
+
 def test_limits_values_to_what_fits():
     file_format = GeoPointFormat(fields=(Field("value", bytes=1),))
     _, _, _, values = geo_points.read(file_format.pack([0, 1], [0, 1], {"value": [-5, 300]}))
@@ -108,7 +124,10 @@ def test_fits_as_many_points_as_the_budget_allows():
 
     data, count = file_format.fit(latitudes, longitudes, {}, 4000)
 
-    assert len(data) <= 4000 < len(file_format.pack(latitudes[: count + 1], longitudes[: count + 1]))
+    # The budget is measured with zlib, and the file is written with Zopfli
+    zlib_size = len(file_format.pack(latitudes[:count], longitudes[:count], zopfli=False))
+    next_zlib_size = len(file_format.pack(latitudes[: count + 1], longitudes[: count + 1], zopfli=False))
+    assert len(data) <= zlib_size <= 4000 < next_zlib_size
     assert geo_points.read(data)[0]["count"] == count
 
 
