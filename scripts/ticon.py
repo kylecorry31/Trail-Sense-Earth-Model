@@ -21,15 +21,15 @@ def download():
         pbar.update(1)
 
 
-def load(constituents, ignored_gauges=()):
+def load(constituents, ignored_gauges=(), gauge_type="Coastal"):
     """
-    The TICON-4 coastal tide gauges without any quality issues, with the longest records first, as (names, countries
+    The TICON-4 tide gauges of a type ("Coastal", "River" or "Lake") without any quality issues, with the longest records first, as (names, countries
     (ISO 3166 alpha-3), latitudes, longitudes, {constituent: complex phasors in cm with Greenwich phase lags}). A
     constituent a gauge has no value for is 0.
     """
     data = pd.read_csv(path)
     data = data[
-        (data["type"] == "Coastal")
+        (data["type"] == gauge_type)
         & (data["record_quality"] == "No obvious issues")
         & ~data["tide_gauge_name"].isin(ignored_gauges)
         & data["con"].isin(constituents)

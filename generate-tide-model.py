@@ -20,7 +20,7 @@ from scripts.operators import (
 
 # INPUT
 # The size of the model file
-model_budget_bytes = 200_000
+model_budget_bytes = 215_000
 # EOT20 points are only stored where the closest gauge is farther than this (km)
 gauge_coverage_km = 50.0
 # EOT20 points closer than this are the same point (km)
@@ -35,6 +35,11 @@ gauge_max_error_hours = 0.1
 neighbors = 4
 distance_power = 3
 search_km = 200
+# River gauges are only used for locations within this distance (km), since the tide changes quickly along a river and
+# a river gauge says little about the nearby coast
+river_reach_km = 25
+# River gauges farther than this from every coastal gauge are not stored, since they are too far inland to matter (km)
+max_river_inland_km = 100
 
 ######## Program, don't modify ########
 # The EOT20 constituents that the model has for every point
@@ -179,6 +184,19 @@ def stack(phasors_by_constituent, count):
     )
 
 
+######## River gauges ########
+# Small tides are kept: a river gauge with almost no tide tells the app that the river is not tidal there
+_, _, river_latitudes, river_longitudes, river_phasors = ticon.load(
+    tide_gauges.CONSTITUENTS, ignored_ticon_gauges, gauge_type="River"
+)
+coastal_tree = cKDTree(tides.to_unit_vectors(gauge_latitudes, gauge_longitudes))
+distance_to_coastal, _ = tide_points.distances_km(coastal_tree, river_latitudes, river_longitudes, 1)
+river = np.nonzero((distance_to_coastal > duplicate_gauge_km) & (distance_to_coastal <= max_river_inland_km))[0]
+river = river[tides.without_nearby(river_latitudes[river], river_longitudes[river], duplicate_gauge_km)]
+river_latitudes, river_longitudes = river_latitudes[river], river_longitudes[river]
+river_phasors = {c: p[river] for c, p in river_phasors.items()}
+
+
 gauge_stored = stack(gauge_phasors, len(gauge_latitudes))
 error_columns = [stored.index(c) for c in tide_points.ERROR_CONSTITUENTS]
 
@@ -196,14 +214,16 @@ candidates = candidates[
 ]
 eot20_stored = stack({c: p[candidates] for c, p in eot20_phasors.items()}, len(candidates))
 
-latitudes = np.concatenate([gauge_latitudes, eot20_latitudes[candidates]])
-longitudes = np.concatenate([gauge_longitudes, eot20_longitudes[candidates]])
-phasors = np.concatenate([gauge_stored, eot20_stored])
-gauge_count = len(gauge_latitudes)
+river_stored = stack(river_phasors, len(river_latitudes))
+latitudes = np.concatenate([gauge_latitudes, river_latitudes, eot20_latitudes[candidates]])
+longitudes = np.concatenate([gauge_longitudes, river_longitudes, eot20_longitudes[candidates]])
+phasors = np.concatenate([gauge_stored, river_stored, eot20_stored])
+is_river = np.concatenate([np.zeros(len(gauge_latitudes)), np.ones(len(river_latitudes)), np.zeros(len(candidates))])
+gauge_count = len(gauge_latitudes) + len(river_latitudes)
 order = tide_points.rank_by_predictability(
     latitudes, longitudes, phasors, error_columns, neighbors, distance_power, protected=gauge_count
 )
-latitudes, longitudes, phasors = latitudes[order], longitudes[order], phasors[order]
+latitudes, longitudes, phasors, is_river = latitudes[order], longitudes[order], phasors[order], is_river[order]
 
 ######## Encode ########
 maximums = {}
@@ -227,11 +247,20 @@ for i, c in enumerate(stored):
     fields.append(Field(f"{name}_phase", bytes=1, step=360 / (levels + 1), offset=-180))
     values[f"{name}_phase"] = np.degrees(angle)
 
+fields.append(Field("river", bytes=1))
+values["river"] = is_river
+
 model_format = GeoPointFormat(
     cell_degrees=5,
     decimals=2,
     fields=tuple(fields),
-    properties={"type": "tide_model", "neighbors": neighbors, "distance_power": distance_power, "search_km": search_km},
+    properties={
+        "type": "tide_model",
+        "neighbors": neighbors,
+        "distance_power": distance_power,
+        "search_km": search_km,
+        "river_reach_km": river_reach_km,
+    },
 )
 data, point_count = model_format.fit(
     latitudes, longitudes, values, model_budget_bytes
@@ -250,7 +279,7 @@ def kotlin_name(constituent):
 
 print()
 print(
-    f"Tide model: {point_count} points ({gauge_count} gauges, {point_count - gauge_count} EOT20 points) in "
+    f"Tide model: {point_count} points ({gauge_count} gauges, {len(river_latitudes)} of them on rivers, {point_count - gauge_count} EOT20 points) in "
     f"{len(data)} bytes"
 )
 print()
