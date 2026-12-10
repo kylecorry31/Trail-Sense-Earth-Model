@@ -59,7 +59,7 @@ mini = {
     # Losing all of a tile's detail (the elevation changes that make up the gain of a route) counts as this many meters of error
     "detail_weight": 150,
     # Summits which the model is well under are stored in peaks.tsgeo (see scripts/peaks.py), up to this size
-    "peak_budget_bytes": 256_000,
+    "peak_budget_bytes": 218_000,
 }
 
 ######## Program, don't modify ########
@@ -165,7 +165,7 @@ def write_peaks(chosen, budget_bytes):
         summits = {key: np.concatenate([tile[key] for tile in tiles]) for key in summits}
     order = np.argsort(-summits["shortfall"], kind="stable")
     summits = {key: values[order] for key, values in summits.items()}
-    data, count = peaks.FILE_FORMAT.fit(
+    data, count = peaks.get_file_format(resolution).fit(
         summits["latitude"], summits["longitude"], {"scale": summits["scale"], "base": summits["base"]}, budget_bytes
     )
     with open(f"output/dem/{peaks.FILENAME}", "wb") as f:

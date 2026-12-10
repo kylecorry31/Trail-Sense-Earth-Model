@@ -242,9 +242,9 @@ for i, c in enumerate(stored):
     else:
         amplitude, angle = np.abs(phasor), np.angle(phasor)
         maximums[c] = float(amplitude.max())
-    fields.append(Field(f"{name}_amplitude", bytes=1, step=1 / levels))
+    fields.append(Field(f"{name}_amplitude", bytes=1, step=1 / levels, delta=True))
     values[f"{name}_amplitude"] = np.sqrt(amplitude / maximums[c])
-    fields.append(Field(f"{name}_phase", bytes=1, step=360 / (levels + 1), offset=-180))
+    fields.append(Field(f"{name}_phase", bytes=1, step=360 / (levels + 1), offset=-180, delta=True))
     values[f"{name}_phase"] = np.degrees(angle)
 
 fields.append(Field("river", bytes=1))
@@ -252,7 +252,7 @@ values["river"] = is_river
 
 model_format = GeoPointFormat(
     cell_degrees=5,
-    decimals=2,
+    steps_per_degree=100,
     fields=tuple(fields),
     properties={
         "type": "tide_model",

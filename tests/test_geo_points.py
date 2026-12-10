@@ -16,7 +16,10 @@ def test_round_trips_positions_and_values():
     longitudes = rng.uniform(-180, 180, 5000)
     values = rng.uniform(0, 1000, 5000)
     file_format = GeoPointFormat(
-        decimals=4, fields=(Field("value", bytes=2, step=0.5, offset=-10),), block_points=256, properties={"a": 1}
+        steps_per_degree=10_000,
+        fields=(Field("value", bytes=2, step=0.5, offset=-10),),
+        block_points=256,
+        properties={"a": 1},
     )
 
     metadata, read_latitudes, read_longitudes, read_values = geo_points.read(
@@ -33,7 +36,7 @@ def test_round_trips_positions_and_values():
 
 
 def test_keeps_exact_decimals_and_wraps_the_edges():
-    file_format = GeoPointFormat(decimals=7)
+    file_format = GeoPointFormat(steps_per_degree=10_000_000)
     _, latitudes, longitudes, _ = geo_points.read(
         file_format.pack([44.2705803, -90, 90, 10], [-71.3033311, -180, 179.9999999, 180])
     )
@@ -52,10 +55,44 @@ def test_round_trips_clustered_and_sparse_points():
     for spread in (0.001, 5):
         latitudes = 10 + rng.uniform(0, spread, 500)
         longitudes = 20 + rng.uniform(0, spread, 500)
-        _, read_latitudes, read_longitudes, _ = geo_points.read(GeoPointFormat(decimals=4).pack(latitudes, longitudes))
+        _, read_latitudes, read_longitudes, _ = geo_points.read(
+            GeoPointFormat(steps_per_degree=10_000).pack(latitudes, longitudes)
+        )
         assert sorted(zip(read_latitudes.round(4), read_longitudes.round(4))) == sorted(
             zip(latitudes.round(4), longitudes.round(4))
         )
+
+
+def test_round_trips_delta_fields():
+    rng = np.random.default_rng(3)
+    latitudes, longitudes = rng.uniform(-60, 60, 3000), rng.uniform(-180, 180, 3000)
+    small, large = rng.integers(0, 256, 3000), rng.integers(0, 65536, 3000)
+    file_format = GeoPointFormat(
+        fields=(Field("small", bytes=1, delta=True), Field("large", bytes=2, delta=True)), block_points=500
+    )
+
+    _, read_latitudes, read_longitudes, values = geo_points.read(
+        file_format.pack(latitudes, longitudes, {"small": small, "large": large})
+    )
+
+    order = np.lexsort((longitudes.round(4), latitudes.round(4)))
+    read_order = np.lexsort((read_longitudes.round(4), read_latitudes.round(4)))
+    np.testing.assert_array_equal(values["small"][read_order], small[order])
+    np.testing.assert_array_equal(values["large"][read_order], large[order])
+
+
+def test_stores_pixel_centers_exactly():
+    pixels = np.array([[0, 0], [359, 4319], [21_599, 43_199], [12_345, 6_789]])
+    # The closest doubles to the centers, which are what the source's pixel math gives only up to rounding
+    latitudes, longitudes = (pixels[:, 0] + 0.5 - 90 * 120) / 120, (pixels[:, 1] + 0.5 - 180 * 120) / 120
+
+    _, read_latitudes, read_longitudes, _ = geo_points.read(
+        GeoPointFormat(steps_per_degree=120, centered=True).pack(
+            (pixels[:, 0] + 0.5) / 120 - 90, (pixels[:, 1] + 0.5) / 120 - 180
+        )
+    )
+
+    assert sorted(zip(read_latitudes, read_longitudes)) == sorted(zip(latitudes, longitudes))
 
 
 def test_limits_values_to_what_fits():
@@ -83,7 +120,7 @@ def test_an_empty_file_has_no_blocks():
 
 
 def test_rejects_unsupported_shapes():
-    for arguments in ({"cell_degrees": 7}, {"decimals": 8}, {"fields": (Field("value", bytes=5),)}):
+    for arguments in ({"cell_degrees": 7}, {"steps_per_degree": 10**8}, {"steps_per_degree": 0}, {"fields": (Field("value", bytes=5),)}):
         try:
             GeoPointFormat(**arguments)
         except ValueError:

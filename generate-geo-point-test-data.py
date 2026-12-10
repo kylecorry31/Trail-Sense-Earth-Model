@@ -4,8 +4,8 @@ import os
 # A small geo point file which the app's tests read, to check that it reads what the generator writes
 file_format = GeoPointFormat(
     cell_degrees=5,
-    decimals=6,
-    fields=(Field("kind", bytes=1), Field("height", bytes=2, step=0.5, offset=-100)),
+    steps_per_degree=1_000_000,
+    fields=(Field("kind", bytes=1, delta=True), Field("height", bytes=2, step=0.5, offset=-100)),
     # Small blocks, so the file has more than one
     block_points=2,
     properties={"type": "test", "radius_meters": 1234.5},

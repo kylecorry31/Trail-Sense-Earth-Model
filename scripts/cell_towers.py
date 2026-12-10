@@ -9,7 +9,7 @@ from .geo_points import GeoPointFormat
 
 FILENAME = "cell_towers.tsgeo"
 # The type tells the app how to use the file, so a change in what the points mean needs a new type
-FILE_FORMAT = GeoPointFormat(cell_degrees=5, decimals=2, properties={"type": "cell_towers"})
+FILE_FORMAT = GeoPointFormat(cell_degrees=5, steps_per_degree=100, properties={"type": "cell_towers"})
 # Towers within the same square of this size (degrees) are merged into one point, at the square's center
 MERGE_DEGREES = 0.01
 
@@ -109,11 +109,12 @@ def select_towers(records):
 
 def create_tower_points(latitudes, longitudes):
     """The geo point file of the towers, with towers in the same merge square stored once."""
+    steps = FILE_FORMAT.steps_per_degree
     positions = np.unique(
-        np.column_stack([
+        np.round(np.column_stack([
             np.round(np.asarray(latitudes) / MERGE_DEGREES) * MERGE_DEGREES,
             np.round(np.asarray(longitudes) / MERGE_DEGREES) * MERGE_DEGREES,
-        ]).round(FILE_FORMAT.decimals),
+        ]) * steps) / steps,
         axis=0,
     )
     return FILE_FORMAT.pack(positions[:, 0], positions[:, 1])

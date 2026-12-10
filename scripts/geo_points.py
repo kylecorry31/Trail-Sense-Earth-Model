@@ -11,20 +11,25 @@ from dataclasses import dataclass, field
 import numpy as np
 
 MAGIC = b"TSGP"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 HEADER_BYTES = 16
 DIRECTORY_ENTRY_BYTES = 12
-MAX_DECIMALS = 7
+MAX_STEPS_PER_DEGREE = 10**7
 
 
 @dataclass(frozen=True)
 class Field:
-    """A value stored for every point, as an unsigned integer of `bytes` bytes (value = stored * step + offset)."""
+    """
+    A value stored for every point, as an unsigned integer of `bytes` bytes (value = stored * step + offset). A delta
+    field is stored as the difference from the point before it, which compresses better when neighboring points have
+    similar values.
+    """
 
     name: str
     bytes: int
     step: float = 1.0
     offset: float = 0.0
+    delta: bool = False
 
     def encode(self, values):
         steps = np.round((np.asarray(values, dtype=np.float64) - self.offset) / self.step)
@@ -38,8 +43,11 @@ class Field:
 class GeoPointFormat:
     # The size of a cell (a square of the globe whose points are stored together) in degrees
     cell_degrees: int = 5
-    # Positions are stored to this many decimal places of a degree
-    decimals: int = 4
+    # Positions are stored on a grid of this many steps per degree (ex. 10_000 for 4 decimal places)
+    steps_per_degree: int = 10_000
+    # Whether a position is the center of its step rather than its southwest corner, for points that are the centers of
+    # pixels (with steps_per_degree matching the pixels, the centers are stored exactly)
+    centered: bool = False
     fields: tuple = ()
     # Cells are packed into compressed blocks of about this many points (a block is the smallest piece that is read)
     block_points: int = 2048
@@ -49,8 +57,8 @@ class GeoPointFormat:
     def __post_init__(self):
         if 180 % self.cell_degrees != 0 or 360 % self.cell_degrees != 0:
             raise ValueError("The cell size must divide 180 and 360")
-        if not 0 <= self.decimals <= MAX_DECIMALS:
-            raise ValueError(f"The decimals must be between 0 and {MAX_DECIMALS}")
+        if not 1 <= self.steps_per_degree <= MAX_STEPS_PER_DEGREE:
+            raise ValueError(f"The steps per degree must be between 1 and {MAX_STEPS_PER_DEGREE}")
         if any(not 1 <= f.bytes <= 4 for f in self.fields):
             raise ValueError("Fields must be 1 to 4 bytes")
 
@@ -65,7 +73,7 @@ class GeoPointFormat:
     @property
     def steps(self):
         """The number of positions along each axis of a cell."""
-        return self.cell_degrees * 10**self.decimals
+        return self.cell_degrees * self.steps_per_degree
 
     def pack(self, latitudes, longitudes, values=None):
         """
@@ -75,10 +83,11 @@ class GeoPointFormat:
         values = values or {}
         latitudes = np.asarray(latitudes, dtype=np.float64)
         longitudes = np.asarray(longitudes, dtype=np.float64)
-        scale = 10**self.decimals
+        scale = self.steps_per_degree
+        to_step = np.floor if self.centered else np.round
         # The north pole is moved to the last position of the last row, and 180 degrees east is -180
-        latitude_steps = np.clip(np.round((latitudes + 90) * scale), 0, 180 * scale - 1).astype(np.int64)
-        longitude_steps = np.mod(np.round((longitudes + 180) * scale), 360 * scale).astype(np.int64)
+        latitude_steps = np.clip(to_step((latitudes + 90) * scale), 0, 180 * scale - 1).astype(np.int64)
+        longitude_steps = np.mod(to_step((longitudes + 180) * scale), 360 * scale).astype(np.int64)
         rows, y = np.divmod(latitude_steps, self.steps)
         columns, x = np.divmod(longitude_steps, self.steps)
         cells = rows * self.columns + columns
@@ -114,9 +123,13 @@ class GeoPointFormat:
         metadata = json.dumps(
             {
                 "cell_degrees": self.cell_degrees,
-                "decimals": self.decimals,
+                "steps_per_degree": self.steps_per_degree,
+                "centered": self.centered,
                 "count": len(latitudes),
-                "fields": [{"name": f.name, "bytes": f.bytes, "step": f.step, "offset": f.offset} for f in self.fields],
+                "fields": [
+                    {"name": f.name, "bytes": f.bytes, "step": f.step, "offset": f.offset, "delta": f.delta}
+                    for f in self.fields
+                ],
                 "properties": self.properties,
             },
             separators=(",", ":"),
@@ -145,6 +158,8 @@ class GeoPointFormat:
         cell_gaps = np.diff(np.r_[cell_ids[0] - 1, cell_ids]) - 1
         parts = [_varints([len(cell_ids)]), _varints(cell_gaps), _varints(counts), _varints(code_deltas)]
         for f, s in zip(self.fields, stored):
+            if f.delta:
+                s = (s - np.r_[np.uint64(0), s[:-1]]) & np.uint64((1 << (8 * f.bytes)) - 1)
             # By byte (the first byte of every point, then the second, ...), since each compresses better on its own
             parts.append(s.astype("<u8").view(np.uint8).reshape(-1, 8)[:, : f.bytes].T.tobytes())
         compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
@@ -177,13 +192,14 @@ def read(data):
     if data[:4] != MAGIC:
         raise ValueError("Not a geo point file")
     version, metadata_length, block_count = struct.unpack("<B3xII", data[4:HEADER_BYTES])
-    if version != FORMAT_VERSION:
+    if version not in (1, FORMAT_VERSION):
         raise ValueError(f"Unsupported version {version}")
     metadata = json.loads(data[HEADER_BYTES : HEADER_BYTES + metadata_length])
     fields = [Field(**f) for f in metadata["fields"]]
-    decimals = metadata["decimals"]
+    scale = metadata["steps_per_degree"] if version >= 2 else 10 ** metadata["decimals"]
+    center = 0.5 if metadata.get("centered", False) else 0
     columns = 360 // metadata["cell_degrees"]
-    steps = metadata["cell_degrees"] * 10**decimals
+    steps = metadata["cell_degrees"] * scale
     bits = int(steps - 1).bit_length()
     directory_start = HEADER_BYTES + metadata_length
     directory = [
@@ -207,14 +223,16 @@ def read(data):
             for _ in range(count):
                 code += reader.next()
                 y, x = _deinterleave(code, bits)
-                latitudes.append((row * steps + y - 90 * 10**decimals) / 10**decimals)
-                longitudes.append((column * steps + x - 180 * 10**decimals) / 10**decimals)
+                latitudes.append((row * steps + y + center - 90 * scale) / scale)
+                longitudes.append((column * steps + x + center - 180 * scale) / scale)
         total = sum(counts)
         offset = reader.offset
         for f in fields:
             planes = np.frombuffer(block, np.uint8, f.bytes * total, offset).reshape(f.bytes, total)
             offset += f.bytes * total
             stored = sum(planes[i].astype(np.uint64) << np.uint64(8 * i) for i in range(f.bytes))
+            if f.delta:
+                stored = np.cumsum(stored, dtype=np.uint64) & np.uint64((1 << (8 * f.bytes)) - 1)
             values[f.name].extend(f.decode(np.asarray(stored, dtype=np.float64)).tolist())
     return metadata, np.array(latitudes), np.array(longitudes), {k: np.array(v) for k, v in values.items()}
 

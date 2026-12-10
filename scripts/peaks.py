@@ -9,13 +9,17 @@ from .geo_points import Field, GeoPointFormat
 FILENAME = "peaks.tsgeo"
 RADIUS_METERS = 4000
 # The type tells the app how to use the file, so a change to the formula needs a new type
-FILE_FORMAT = GeoPointFormat(
-    cell_degrees=5,
-    # About 110 m, finer than the 15 arc second pixels the summits are found in
-    decimals=3,
-    fields=(Field("scale", bytes=1, step=1 / 64), Field("base", bytes=2, step=16)),
-    properties={"type": "peaks", "radius_meters": RADIUS_METERS},
-)
+def get_file_format(source_arc_seconds):
+    """The format of the summits of a source with pixels of this size, which stores each summit at its pixel's center."""
+    if 3600 % source_arc_seconds != 0:
+        raise ValueError("A degree must be a whole number of source pixels")
+    return GeoPointFormat(
+        cell_degrees=5,
+        steps_per_degree=3600 // source_arc_seconds,
+        centered=True,
+        fields=(Field("scale", bytes=1, step=1 / 64), Field("base", bytes=2, step=16)),
+        properties={"type": "peaks", "radius_meters": RADIUS_METERS},
+    )
 METERS_PER_DEGREE = 111_000
 
 # A summit is the highest pixel within SUMMIT_WINDOW pixels that stands at least PROMINENCE_METERS above the average of
