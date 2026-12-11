@@ -25,6 +25,7 @@ from .resize import Resize
 from .type import Type
 from .normalize import Normalize
 from .replace_from_nearest import ReplaceFromNearest
+from .replace_colors_from_nearest import ReplaceColorsFromNearest
 from .bitwise_or import BitwiseOr
 from .tile import Tile
 from .group import Group
@@ -89,6 +90,7 @@ __all__ = [
     "Type",
     "Normalize",
     "ReplaceFromNearest",
+    "ReplaceColorsFromNearest",
     "BitwiseOr",
     "Tile",
     "Group",

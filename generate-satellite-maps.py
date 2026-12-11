@@ -1,4 +1,4 @@
-from scripts import visible_earth, natural_earth
+from scripts import visible_earth, natural_earth, land_vectors
 import numpy as np
 
 from scripts.operators import (
@@ -10,6 +10,7 @@ from scripts.operators import (
     RemoveSmallRegionsOfColors,
     GrowColors,
     RemoveWater,
+    ReplaceColorsFromNearest,
     Resize,
     Save,
     Min,
@@ -40,12 +41,22 @@ min_hole_size_percent = 0.007
 smoothing_iterations = 5
 water = [WATER, INLAND_WATER]
 
+# The land and lake polygons are simplified to fit in this many bytes (with the land colors)
+land_budget_bytes = 199_000
+# The polar regions (south of the first latitude and north of the second) get fewer points, since the app is rarely used
+# there. Their points count for this fraction of their error.
+polar_latitudes = (-60, 72)
+polar_weight = 0.001
+# The land colors are traced at this size (an equirectangular image), smoothed, and simplified by this many degrees
+biome_size = (1900, 950)
+biome_tolerance = 0.1
+
 ######## Program, don't modify ########
 visible_earth.download()
 visible_earth.process_maps()
 natural_earth.download()
 
-process(
+(land_colors,), _ = process(
     [f"images/world-map-{month}.tif" for month in range(1, 13)],
     # Consolidate the satellite images into one
     Min(),
@@ -75,8 +86,15 @@ process(
     GrowColors(colors, structure=np.ones((3, 3)), iterations=8),
     # Fill noise again
     RemoveSmallRegionsOfColors(colors, 60, invalid_colors=water, search_space=30),
-    RemoveWater(dilation=0, scale=2, inland_replacement=INLAND_WATER[0]),
-    Resize((3800, 3800)),
-    Save(["output/world-map.webp"], quality=100, lossless=True),
     show_progress=True,
 )
+
+
+(biomes,), _ = process(
+    [land_colors],
+    ReplaceColorsFromNearest(water),
+    Resize(biome_size, exact=True),
+    show_progress=True,
+)
+
+land_vectors.save("output/base-map/land.bin", land_budget_bytes, polar_weight, polar_latitudes, biomes, biome_tolerance)
