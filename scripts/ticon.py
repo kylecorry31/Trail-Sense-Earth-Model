@@ -50,3 +50,12 @@ def load(constituents, ignored_gauges=(), gauge_type="Coastal"):
         for c in constituents
     }
     return names, countries, latitudes.astype(float), longitudes.astype(float), phasors
+
+
+def record_info(names):
+    """The year the record of each TICON-4 gauge ended, and whether it comes from GESLA's data archaeology (digitized paper records)."""
+    data = pd.read_csv(path, usecols=["tide_gauge_name", "end_date", "gesla_source"]).drop_duplicates("tide_gauge_name")
+    data = data.set_index("tide_gauge_name").loc[list(names)]
+    end_years = pd.to_datetime(data["end_date"], format="%d/%m/%Y").dt.year.to_numpy()
+    from_archive = data["gesla_source"].str.startswith("gesla4.DA").to_numpy()
+    return end_years, from_archive

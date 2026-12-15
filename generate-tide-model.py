@@ -28,7 +28,7 @@ eot20_spacing_km = 5.0
 # EOT20 points farther than this from land (in 0.125 degree pixels) are not stored, since the app is used on land
 max_distance_to_land_pixels = 2.0
 # A gauge is dropped if the other gauges predict the times of its tides to within this many hours on average, and one is
-# within the gauge coverage distance
+# within the gauge coverage distance (NOAA's stations are never dropped)
 gauge_max_error_hours = 0.1
 # The app interpolates the tide at a location from this many of the closest points within the search distance (km),
 # weighted by 1 / distance^distance_power
@@ -110,6 +110,18 @@ ignored_ticon_gauges = [
 min_ticon_tide_cm = 10.0
 # Gauges closer than this are the same gauge
 duplicate_gauge_km = 1.0
+# A TICON-4 gauge is modern if its record ended in this year or later and it is not from GESLA's data archaeology
+# (digitized paper records, whose clocks are unverified). NOAA's stations are always modern. Modern gauges are kept over
+# historical ones where gauges are merged, and a historical gauge is dropped if a modern gauge is within this distance (km)
+modern_from_year = 2000
+historical_drop_km = 5.0
+# A TICON-4 gauge is dropped if its M2 tide is off by more than this many minutes from the tide of the gauges around it
+# (within this distance in km, at most 6) when they agree with each other within the spread (minutes). It needs this
+# much M2 (cm), since the time of a tiny tide means little. NOAA's stations are never dropped, but count as neighbors.
+outlier_radius_km = 5.0
+outlier_min_minutes = 15.0
+outlier_max_neighbor_spread_minutes = 5.0
+outlier_min_m2_cm = 20.0
 
 natural_earth.download()
 eot20.download()
@@ -163,16 +175,61 @@ eot20_phasors = {
 del eot20_grids
 
 ######## Gauges ########
-# NOAA's stations are first, so they are kept over TICON gauges at the same place
-_, noaa_latitudes, noaa_longitudes, noaa_phasors = noaa.load_harmonic_constants(tide_gauges.CONSTITUENTS)
-_, _, ticon_latitudes, ticon_longitudes, ticon_phasors = ticon.load(tide_gauges.CONSTITUENTS, ignored_ticon_gauges)
+# NOAA's stations are first, so they are kept over TICON-4 gauges at the same place
+noaa_ids, noaa_latitudes, noaa_longitudes, noaa_phasors = noaa.load_harmonic_constants(tide_gauges.CONSTITUENTS)
+ticon_names, _, ticon_latitudes, ticon_longitudes, ticon_phasors = ticon.load(
+    tide_gauges.CONSTITUENTS, ignored_ticon_gauges
+)
+noaa_names = np.array([f"noaa-{i}" for i in noaa_ids])
+
+outliers, outlier_minutes = tide_points.find_outliers(
+    np.concatenate([noaa_latitudes, ticon_latitudes]),
+    np.concatenate([noaa_longitudes, ticon_longitudes]),
+    np.concatenate([noaa_phasors["M2"], ticon_phasors["M2"]]),
+    np.concatenate([np.array(noaa_ids), tide_points.station_ids(ticon_names)]),
+    np.arange(len(noaa_latitudes), len(noaa_latitudes) + len(ticon_latitudes)),
+    outlier_radius_km,
+    outlier_max_neighbor_spread_minutes,
+    outlier_min_minutes,
+    outlier_min_m2_cm,
+)
+outliers = outliers - len(noaa_latitudes)
+print(f"\nTICON-4 gauges dropped as outliers of the gauges around them: {len(outliers)}")
+for i, minutes in zip(outliers, outlier_minutes):
+    print(f"    {ticon_names[i]} ({ticon_latitudes[i]:.4f}, {ticon_longitudes[i]:.4f}): {minutes:+.0f} min")
+
 has_tide = np.abs(ticon_phasors["M2"]) + np.abs(ticon_phasors["K1"]) >= min_ticon_tide_cm
+has_tide[outliers] = False
+ticon_end_years, ticon_from_archive = ticon.record_info(ticon_names[has_tide])
+gauge_names = np.concatenate([noaa_names, ticon_names[has_tide]])
 gauge_latitudes = np.concatenate([noaa_latitudes, ticon_latitudes[has_tide]])
 gauge_longitudes = np.concatenate([noaa_longitudes, ticon_longitudes[has_tide]])
 gauge_phasors = {
     c: np.concatenate([noaa_phasors[c], ticon_phasors[c][has_tide]]) for c in tide_gauges.CONSTITUENTS
 }
-usable = np.nonzero(np.abs(gauge_phasors["M2"]) > 0)[0]
+gauge_is_modern = np.concatenate(
+    [np.ones(len(noaa_latitudes), bool), (ticon_end_years >= modern_from_year) & ~ticon_from_archive]
+)
+
+# Modern gauges first (a stable sort, so each group keeps NOAA's stations and then the longest records first)
+modern_first = np.argsort(~gauge_is_modern, kind="stable")
+gauge_names, gauge_latitudes, gauge_longitudes = (
+    gauge_names[modern_first], gauge_latitudes[modern_first], gauge_longitudes[modern_first]
+)
+gauge_phasors = {c: p[modern_first] for c, p in gauge_phasors.items()}
+gauge_is_modern = gauge_is_modern[modern_first]
+has_modern_nearby = tide_points.within_km_of(
+    gauge_latitudes, gauge_longitudes,
+    gauge_latitudes[gauge_is_modern], gauge_longitudes[gauge_is_modern],
+    historical_drop_km,
+)
+superseded = np.nonzero(~gauge_is_modern & has_modern_nearby)[0]
+print(f"\nHistorical gauges dropped for a modern gauge within {historical_drop_km:g} km: {len(superseded)}")
+for i in superseded:
+    print(f"    {gauge_names[i]} ({gauge_latitudes[i]:.4f}, {gauge_longitudes[i]:.4f})")
+current = np.setdiff1d(np.arange(len(gauge_names)), superseded)
+
+usable = current[np.abs(gauge_phasors["M2"][current]) > 0]
 usable = usable[tides.without_nearby(gauge_latitudes[usable], gauge_longitudes[usable], duplicate_gauge_km)]
 gauge_latitudes, gauge_longitudes = gauge_latitudes[usable], gauge_longitudes[usable]
 gauge_phasors = {c: p[usable] for c, p in gauge_phasors.items()}
@@ -200,8 +257,10 @@ river_phasors = {c: p[river] for c, p in river_phasors.items()}
 gauge_stored = stack(gauge_phasors, len(gauge_latitudes))
 error_columns = [stored.index(c) for c in tide_points.ERROR_CONSTITUENTS]
 
+is_noaa = np.array([name.startswith("noaa-") for name in gauge_names[usable]])
 kept = tide_points.drop_redundant_gauges(
-    gauge_latitudes, gauge_longitudes, gauge_stored, stored, gauge_max_error_hours, gauge_coverage_km, neighbors, distance_power
+    gauge_latitudes, gauge_longitudes, gauge_stored, stored, gauge_max_error_hours, gauge_coverage_km, neighbors, distance_power,
+    never_dropped=is_noaa,
 )
 gauge_latitudes, gauge_longitudes, gauge_stored = gauge_latitudes[kept], gauge_longitudes[kept], gauge_stored[kept]
 
