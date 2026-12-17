@@ -9,6 +9,7 @@ from .shift_x import ShiftX
 from .replace_invalid import ReplaceInvalid
 from .replace import Replace
 from .flip_y import FlipY
+from .repair_degree_seams import RepairDegreeSeams
 from .reshape import Reshape
 from .quadtree import Quadtree
 from .hilbert_order import HilbertOrder

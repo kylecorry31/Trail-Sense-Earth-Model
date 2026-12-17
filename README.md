@@ -78,7 +78,7 @@ The generate-tide-prediction-constants.py script fetches the lunitidal interval 
 Generated with generate-dem.py.
 
 The elevation model is generated using ETOPO 2022. It is generated using the following steps:
-1. Download the ETOPO 2022 tiles (15 x 15 degrees) and the source identifier tiles.
+1. Download the ETOPO 2022 tiles (15 x 15 degrees) and the source identifier tiles. On many whole degree lines, ETOPO's last line of a degree is a copy of the first line of the next, so each copied pixel is replaced by a cubic estimate from the two lines on either side.
 2. Remove the ocean and bathymetry by masking the pixels that the source identifier image does not mark as land or lake. Inland water is masked separately, so it can be kept apart from the ocean.
 3. Skip tiles which are all ocean.
 4. Resize each tile (averaging the source pixels) and save it according to the size:

@@ -10,6 +10,7 @@ from scripts.operators import (
     Conditional,
     RemoveBathymetry,
     RemoveInlandWater,
+    RepairDegreeSeams,
     RemoveEmpty,
     Stretch,
     LinearCompression,
@@ -34,7 +35,7 @@ from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 
 # INPUT
-version = "0.6.0"
+version = "0.6.1"
 # Set to the id of a preset (ex. "mini") to only generate that one
 preset_filter = None
 
@@ -151,7 +152,7 @@ def find_tile_summits(option):
     """The summits of a chosen tile that it is well under (see peaks.find_summits)."""
     region = option["filename"].removesuffix(".webp")
     model = peaks.decode_tile(option["data"], option["a"], option["b"])
-    source = np.load(f"{cache_directory}/land/{region}.npy")
+    source = np.load(get_land_cache_path(region))
     degrees = option["latitude_start"] - option["latitude_end"]
     return peaks.find_summits(source, model, option["latitude_start"], option["longitude_start"], degrees)
 
@@ -200,6 +201,18 @@ def parse_region(region):
     )
 
 
+def load_elevation(file):
+    """The elevation of a source tile, with the copied lines at whole degrees repaired (see RepairDegreeSeams)."""
+    tiles, _ = process([file], RepairDegreeSeams(pixels_per_degree=tile_pixels // resolution))
+    return tiles[0]
+
+
+def get_land_cache_path(region):
+    """Where the dry land of a tile is saved, which changes with how the source is repaired."""
+    key = hashlib.sha1(inspect.getsource(RepairDegreeSeams).encode()).hexdigest()[:12]
+    return f"{cache_directory}/land/{key}/{region}.npy"
+
+
 def get_land_masks(file, region, latitude, longitude):
     """
     The land of a tile as two masks (True where it is land): one without the ocean and one without the ocean or inland
@@ -211,7 +224,7 @@ def get_land_masks(file, region, latitude, longitude):
     # Look into switching to https://www.earthdata.nasa.gov/data/catalog/lpcloud-mod44w-061
     source_ids = load_pixels(file.replace("surface", "surface_sid"))
     elevation, _ = process(
-        [file],
+        [load_elevation(file)],
         RemoveBathymetry(source_ids, land_ids_overrides.get(region, default_land_ids), bounds),
     )
     land, _ = process(elevation, ToMask())
@@ -233,7 +246,7 @@ def get_land_masks(file, region, latitude, longitude):
 def save_high_tile(file, region, latitude, longitude):
     """16-bit lossless, split across two channels, with a water channel (ocean, inland water, or land)."""
     land, dry_land = get_land_masks(file, region, latitude, longitude)
-    tiles, _ = process([file], Mask(dry_land, invert=True), RemoveEmpty(2))
+    tiles, _ = process([load_elevation(file)], Mask(dry_land, invert=True), RemoveEmpty(2))
     if not tiles:
         return None
 
@@ -255,7 +268,7 @@ def save_medium_tile(file, region, latitude, longitude):
     """Stretched to 8 bits, at the source resolution."""
     _, dry_land = get_land_masks(file, region, latitude, longitude)
     tiles, results = process(
-        [file],
+        [load_elevation(file)],
         Mask(dry_land, invert=True),
         RemoveEmpty(2),
         Stretch(),
@@ -270,11 +283,11 @@ def save_medium_tile(file, region, latitude, longitude):
 
 def get_dry_land_tile(file, region, latitude, longitude):
     """The elevation of a tile with the water removed (cached, since finding the water is slow)."""
-    path = f"{cache_directory}/land/{region}.npy"
+    path = get_land_cache_path(region)
     if os.path.exists(path):
         return np.load(path)
     _, dry_land = get_land_masks(file, region, latitude, longitude)
-    tiles, _ = process([file], Mask(dry_land, invert=True))
+    tiles, _ = process([load_elevation(file)], Mask(dry_land, invert=True))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     np.save(path, tiles[0])
     return tiles[0]
@@ -286,7 +299,12 @@ def get_options_cache_path(settings, ignore_threshold, region):
     makes them, but not with the settings that only affect the choice between them (the budget and the cost of each option).
     """
     image_settings = {key: settings[key] for key in ("scales", "qualities")}
-    code = inspect.getsource(get_tile_options) + inspect.getsource(WebpQualityOptions) + inspect.getsource(encode_gray)
+    code = (
+        inspect.getsource(get_tile_options)
+        + inspect.getsource(WebpQualityOptions)
+        + inspect.getsource(encode_gray)
+        + inspect.getsource(RepairDegreeSeams)
+    )
     key = hashlib.sha1(json.dumps([image_settings, ignore_threshold, code]).encode()).hexdigest()[:12]
     return f"{cache_directory}/options/{key}/{region}.pkl"
 
