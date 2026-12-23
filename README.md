@@ -122,8 +122,9 @@ Generated with generate-timezone-location-map.py.
 The timezone model is a coordinate for each timezone ID, which the app uses to find the closest timezone to a location. It is generated using the following steps:
 1. Get the boundary geometry of each timezone from timezonefinder.
 2. Skip the timezones that are not in a region (ex. Etc/GMT+1).
-3. Find the extent of the boundary (accounting for boundaries that cross the antimeridian) and use its center as the coordinate of the timezone.
-4. Output the timezone IDs and coordinates (rounded to whole degrees) as a Kotlin array.
+3. Remove the parts of the boundary that are entirely south of 60°S (Antarctic territory), except for timezones in the Antarctica region.
+4. Find the extent of the remaining boundary (accounting for boundaries that cross the antimeridian) and use its center as the coordinate of the timezone.
+5. Output the timezone IDs and coordinates (rounded to whole degrees) as a Kotlin array.
 
 ### Cell Towers
 Generated with generate-cell-tower-model.py.

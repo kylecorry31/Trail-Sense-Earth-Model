@@ -36,6 +36,9 @@ def eastern_longitude(locations):
             max_delta = delta
     return maximum
 
+# The Antarctic Treaty applies south of this latitude
+ANTARCTIC_LATITUDE = -60
+
 prefixes = [
     "Africa/",
     "America/",
@@ -56,6 +59,13 @@ for zone in zones:
         continue
 
     geom = tf.get_geometry(tz_name=zone, coords_as_pairs=True)
+
+    # Skip Antarctic territory, since it moves the center far away from where people live
+    if not zone.startswith("Antarctica/"):
+        geom = [
+            polygon for polygon in geom
+            if max(lat for lon, lat in polygon[0]) > ANTARCTIC_LATITUDE
+        ]
 
     # Flatten the geometry
     geom = [c for r in geom for c in r]

@@ -13,7 +13,8 @@ condition it shows on its forecast:
 - tmax, tmin: the warmest and coldest temperature in the next 24 hours, as degrees above the daily normal less the
   station's mean of that difference (so neither a warm year nor the normals' error at the station is learned), in 2
   degree bins from below -6 to 6 or more
-A window is known where at least half of its hours have a report.
+A window is known where at least half of its hours have a report. The first window includes the conditions reported at the
+time of the sample, but not the precipitation depth reported then, which fell in the hour before it.
 """
 from datetime import datetime
 
@@ -41,12 +42,12 @@ TEMPERATURE_REPORTS = 6
 
 
 def advisory_storm(observation, codes):
+    """Whether the conditions of a report are a storm, apart from the depth of its precipitation"""
     precipitation = [c for c in codes if any(p in c for p in PRECIPITATION_CODES)]
     return (any("TS" in c for c in codes)
             or number(observation["wind_kt"]) >= ADVISORY_SUSTAINED_KNOTS
             or number(observation["gust_kt"]) >= ADVISORY_GUST_KNOTS
             or any(c.startswith("+") for c in precipitation)
-            or number(observation["precipitation_mm"]) >= HEAVY_MM_PER_HOUR
             or any("FZ" in c for c in precipitation))
 
 
@@ -54,12 +55,18 @@ def optional(observations, column):
     return np.array([float(o[column]) if o[column] != "" else np.nan for o in observations])
 
 
-def observation_values(observations):
+def precipitation_depths(observations, source):
+    depths = optional(observations, "precipitation_mm")
+    # WHY: The ASOS files leave trace precipitation blank, which is less than a measurable depth
+    return np.nan_to_num(depths) if source == "asos" else depths
+
+
+def observation_values(observations, source):
     codes = [[c for c in o["weather"].split() if not c.startswith("VC")] for o in observations]
     wet_code = np.array([any(p in c for c in cs for p in PRECIPITATION_CODES) for cs in codes], float)
     frozen = np.array([any(f in c for c in cs for f in FROZEN_CODES) for cs in codes], float)
     return dict(
-        depth=optional(observations, "precipitation_mm"),
+        depth=precipitation_depths(observations, source),
         wet_codes=wet_code,
         frozen_codes=wet_code * frozen,
         thunder=np.array([any("TS" in c for c in cs) for cs in codes], float),
@@ -95,12 +102,13 @@ def hour_values(values, times, starts):
 
     hours = {}
     for h in range(WINDOW_HOURS):
-        start = np.searchsorted(times, starts + h * 3600, side="left" if h == 0 else "right")
+        after_start = np.searchsorted(times, starts + h * 3600, side="right")
+        start = np.searchsorted(times, starts, side="left") if h == 0 else after_start
         end = np.searchsorted(times, starts + (h + 1) * 3600, side="right")
         hour = dict(
             reports=end - start,
-            depth=peak("depth", start, end),
-            depth_reports=count_between(~np.isnan(values["depth"]), start, end),
+            depth=peak("depth", after_start, end),
+            depth_reports=count_between(~np.isnan(values["depth"]), after_start, end),
             wind=peak("wind", start, end),
             gust=peak("gust", start, end),
             oktas=count_between(np.nan_to_num(values["oktas"]), start, end),
@@ -123,6 +131,7 @@ def window_values(hours, window):
     depth = np.where(np.isinf(hours["depth"][:, inside]), 0, hours["depth"][:, inside]).sum(1)
     wet_codes, frozen = total("wet_codes"), total("frozen_codes")
     wet = np.where(depth_known, depth >= MEASURABLE_MM, wet_codes > 0)
+    storm = (total("storm") > 0) | (peak("depth") >= HEAVY_MM_PER_HOUR)
     wind, gust = peak("wind"), peak("gust")
     okta_reports = total("okta_reports")
     return {
@@ -131,7 +140,7 @@ def window_values(hours, window):
         "wind": (((wind >= WINDY_KNOTS) | (gust >= WINDY_GUST_KNOTS)).astype(float), known & ~np.isinf(wind)),
         "cloud": (total("oktas") / np.maximum(okta_reports, 1), known & (okta_reports > 0)),
         "thunder": ((total("thunder") > 0).astype(float), known),
-        "storm": ((total("storm") > 0).astype(float), known),
+        "storm": (storm.astype(float), known),
     }
 
 
@@ -144,13 +153,14 @@ def row_targets(rows):
                for kind in WINDOW_KINDS for window in WINDOWS}
     targets.update({(kind, bucket): (np.zeros(len(rows)), np.zeros(len(rows), bool))
                     for kind in TEMPERATURES for bucket in TEMPERATURE_BUCKETS})
+    sources = {series_id: source for series_id, source, *_ in weather_stations.SERIES}
     by_station = {}
     for i, r in enumerate(rows):
         by_station.setdefault(r["station"], []).append(i)
     for station, indices in by_station.items():
         observations = weather_stations.load_observations(station)
         times = np.array([datetime.fromisoformat(o["time"].replace("Z", "+00:00")).timestamp() for o in observations])
-        values = observation_values(observations)
+        values = observation_values(observations, sources[station])
         starts = np.array([rows[i]["t"].timestamp() for i in indices])
         hours = hour_values(values, times, starts)
         for window in WINDOWS:
