@@ -7,6 +7,10 @@ import requests
 # Load the data
 source_directory = 'source/eot20'
 
+# EOT20's SA phase is relative to the solar perigee (h - p1), while the gauges and the app measure it from the mean
+# longitude of the sun (h). The solar perigee moves less than 2 degrees per century.
+solar_perigee_degrees = 282.9
+
 
 def download():
     os.makedirs(source_directory, exist_ok=True)
@@ -27,4 +31,7 @@ def download():
 def load(constituent):
     """The amplitude (cm) and phase (degrees) grids of a tidal constituent, with invalid cells masked."""
     with netCDF4.Dataset(f'{source_directory}/ocean_tides/{constituent}_ocean_eot20.nc', 'r') as file:
-        return [file.variables['amplitude'][:], file.variables['phase'][:]]
+        amplitude, phase = file.variables['amplitude'][:], file.variables['phase'][:]
+    if constituent == 'SA':
+        phase = (phase + solar_perigee_degrees) % 360
+    return [amplitude, phase]
